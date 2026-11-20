@@ -265,6 +265,7 @@ class Handler(BaseHTTPRequestHandler):
     def _post(self, parts: list[str], query: dict[str, list[str]]) -> None:
         ws, app = self.app.workspace, self.app
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel":
+            self._drain_body()  # the reply does not need the body; unread, it can reset the socket (Windows)
             try:
                 job = app.jobs.cancel(parts[2])
             except KeyError:

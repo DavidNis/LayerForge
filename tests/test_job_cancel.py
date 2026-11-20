@@ -108,6 +108,33 @@ def test_the_reveal_planner_check_stops_a_cancelled_job():
         reveal_planner.check_cancelled()  # no job bound: nothing to stop
 
 
+def test_a_stop_request_with_a_body_always_gets_its_reply(tmp_path):
+    """Regression: the cancel reply was sent without reading the request body; on Windows closing a socket with
+    unread data resets it and the client could lose the reply (WinError 10053 in the Stop tests, ~1 run in 10)."""
+
+    server, client = start(tmp_path / "workspace")
+    try:
+        jobs = server.app.jobs
+
+        def work(progress):
+            with cancel.interruptible():
+                while True:
+                    cancel.check()
+                    time.sleep(0.005)
+
+        body = {"padding": "x" * 64 * 1024}  # larger than one socket read: any unread rest resets the socket
+        for _ in range(20):
+            job = jobs.submit("propose", "p", work, cancellable=True)
+            status, reply = client.call("POST", f"/api/jobs/{job.id}/cancel", body)
+            assert status == 200 and reply["cancel_requested"] is True, (status, reply)
+            assert _wait(job) == CANCELLED
+        assert client.call("POST", f"/api/jobs/{job.id}/cancel", body)[0] == 409  # already stopped
+        assert client.call("POST", "/api/jobs/job999/cancel", body)[0] == 404
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 # -- the app, real planning -------------------------------------------------------------------------------
 def _snapshot(folder: Path) -> dict[str, str]:
     return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()

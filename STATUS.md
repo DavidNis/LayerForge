@@ -1355,3 +1355,9 @@ follow the light-blue body). Not user approved; no CAD exported.
   (pre-existing, independent of planning).  Cause: the cancel reply is sent without reading the request body
   (`server.py` `_post`, from 52bdb2e); `_drain_body` covers only error replies.  Not fixed here.
   No saved project, kit or golden reference changed.
+- 2026-11-20 - Fixed: Stop endpoint connection reset (the intermittent Stop test above).  `POST /api/jobs/<id>/cancel`
+  now reads its request body (`_drain_body()`) before replying, as error replies already did; cancellation itself is
+  unchanged.  New test `test_a_stop_request_with_a_body_always_gets_its_reply` (20 cancels with a 64 KB body):
+  without the fix 2/3 runs FAIL (WinError 10053), with it 15/15 PASS; cancel unit + 404/409 tests 7 PASS;
+  `test_stop_the_first_plan_shortly_after_it_started_then_plan_again` 10/10 PASS.  The 44 tests listed above are still
+  NOT EXECUTED.  Exe + zip rebuilt after this commit.
