@@ -21,7 +21,6 @@ existing validator is reused unchanged to check the planner's output.
 
 from __future__ import annotations
 
-from .core.cancel import check as check_cancelled
 import hashlib
 import time
 from contextlib import contextmanager
@@ -37,6 +36,18 @@ from .connectivity_repair import _width_parameters
 from .hidden_width_repair import WidthRepairConfig, validation_poc_config
 from .layer_optimization import DEFAULT_OPTIMIZATION_CONFIG, OptimizationConfig
 from .subtractive_poc import DEFAULT_CONFIG, PocConfig, RectPocConfig, _outer_and_perimeter
+
+
+def check_cancelled() -> None:
+    """Stop in the app (``core/cancel.py``); no effect outside a cancellable job.
+
+    Imported on call: importing ``.core.cancel`` at module level runs ``core/__init__``, which imports
+    ``core.model``, which imports this module, so a fresh ``import layerforge_l1.reveal_planner`` failed.
+    """
+
+    from .core.cancel import check
+
+    check()
 
 
 @dataclass(frozen=True)

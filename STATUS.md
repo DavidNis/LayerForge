@@ -1334,3 +1334,10 @@ follow the light-blue body). Not user approved; no CAD exported.
   Packaged checks: launcher window test 1 PASS; review start stopped during widening in the exe -> cancelled,
   project byte-identical, review again done, exe exit 0.
 
+- 2026-11-20 - Fixed: circular import when `layerforge_l1.reveal_planner` (or `support_reuse`) is imported first.
+  Cause: the module-level `from .core.cancel import check` (D-V3-055) ran `core/__init__` -> printkit -> core.model,
+  which imports the half-initialized reveal_planner.  Fix: the cancel check is imported on call
+  (`reveal_planner.check_cancelled`); planning, geometry, validation and outputs unchanged.  Tests: 3 new in
+  test_job_cancel (fresh-process imports fail before the fix, pass after); targeted planner/cancel/CLI/app/launcher
+  suites 104 PASS / 0 FAIL / 0 SKIP; rebuilt exe + zip (2026-11-20 10:20, SHA-256
+  7bd7f86acebdc44025fc4e371320718d2ea29ecbd7fae196ee9e8392e991a5de), tests/test_windows_build.py 9 PASS one at a time.

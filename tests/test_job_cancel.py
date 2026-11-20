@@ -82,6 +82,32 @@ def test_checks_only_stop_interruptible_work():
         cancel.check()  # no job bound (tests, CLI): nothing to stop
 
 
+@pytest.mark.parametrize("module", ["layerforge_l1.reveal_planner", "layerforge_l1.support_reuse"])
+def test_planner_modules_import_first_in_a_fresh_process(module):
+    """core imports the planner (core.model); the planner's cancel check must not import core at load time."""
+
+    import subprocess
+    import sys
+
+    run = subprocess.run([sys.executable, "-c", f"import {module}"], capture_output=True, text=True, timeout=120,
+                         cwd=Path(__file__).resolve().parents[1] / "src")
+    assert run.returncode == 0, run.stderr[-2000:]
+
+
+def test_the_reveal_planner_check_stops_a_cancelled_job():
+    from layerforge_l1 import reveal_planner
+
+    event = threading.Event()
+    event.set()
+    with cancel.bound(event):
+        reveal_planner.check_cancelled()  # not interruptible here: nothing to stop
+        with pytest.raises(cancel.JobCancelled):
+            with cancel.interruptible():
+                reveal_planner.check_cancelled()
+    with cancel.interruptible():
+        reveal_planner.check_cancelled()  # no job bound: nothing to stop
+
+
 # -- the app, real planning -------------------------------------------------------------------------------
 def _snapshot(folder: Path) -> dict[str, str]:
     return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
