@@ -33,6 +33,7 @@ from typing import Any
 import numpy as np
 
 from ..experimental_global_planner import exact_index
+from ..geometry_thresholds import DEFAULT_CUTOUT_WIDTH_MM, DEFAULT_MATERIAL_WIDTH_MM, Thresholds, check as check_thresholds
 from ..reveal_planner import DEFERRED_MIN_GAIN_MM2, RevealConfig, RevealPlanner, native_mm_per_pixel
 from .model import Sheet, SheetStack, StackError, StackGrid, hex_color
 
@@ -69,6 +70,14 @@ class PlanningConfig:
     # After a complete plan: re-cut cells deferred to a deeper sheet only by the cell size and keep the
     # result when it is better (``_refine_deferred``); False plans exactly as before.
     refine_deferred: bool = True
+    # Physical thresholds (project settings, ``geometry_thresholds``): the structural width the planner
+    # enforces, and the cutout width the planned stack carries for its checks.  Not cell-size settings.
+    material_width_mm: float = DEFAULT_MATERIAL_WIDTH_MM
+    cutout_width_mm: float = DEFAULT_CUTOUT_WIDTH_MM
+
+    @property
+    def thresholds(self) -> Thresholds:
+        return Thresholds(self.material_width_mm, self.cutout_width_mm).normalized()
 
     def reveal_config(self, frame_label: int | None) -> RevealConfig:
         return RevealConfig(
@@ -81,12 +90,19 @@ class PlanningConfig:
             cell_tile_mm=self.cell_tile_mm,
             beam_score=self.beam_score,
             frame_label=frame_label,
+            material_width_mm=self.thresholds.material_width_mm,
         )
 
 
 def _without_square_height(config: dict[str, Any]) -> dict[str, Any]:
+    """Report form of a config: settings at their defaults that older reports did not have are left out
+    (a square sheet's height, default thresholds), so default plans report exactly as before."""
+
     if config.get("outer_sheet_height_mm") is None:
         config.pop("outer_sheet_height_mm", None)
+    for key, default in (("material_width_mm", DEFAULT_MATERIAL_WIDTH_MM), ("cutout_width_mm", DEFAULT_CUTOUT_WIDTH_MM)):
+        if key in config and abs(float(config[key]) - default) <= 1e-9:
+            config.pop(key)
     return config
 
 
@@ -174,6 +190,10 @@ def plan_stack(
     if config.beam_score not in ("area", "colors"):
         raise StackError(f"beam_score must be 'area' or 'colors', got {config.beam_score!r}")
     grid = StackGrid.for_planner(config.outer_sheet_mm, config.scale, config.outer_sheet_height_mm)
+    try:
+        check_thresholds(config.thresholds, grid.mm_per_pixel)
+    except ValueError as error:
+        raise StackError(str(error)) from None
     rows, analysis = grid.poc_config().analysis_shape
     height, width = target_rgb.shape[:2]
     if grid.square and (height != width or analysis % height):
@@ -254,6 +274,7 @@ def plan_stack(
             target_rgb=target_rgb,
             frame_color=hexes[frame_label] if frame_label is not None else None,
             provenance={"generated_by": PLANNER_ID, "planning": report},
+            thresholds=config.thresholds,
         )
 
     stack = None

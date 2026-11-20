@@ -606,6 +606,8 @@ function importView() {
         <label class="field"><span>Sheet size (mm)</span><input id="f-outer" type="number" value="225" min="50" step="1"></label>
         <label class="field"><span>Sheet thickness (mm)</span><input id="f-thick" type="number" value="1.6" min="0.2" step="0.2"></label>
         <label class="field"><span>Max colors</span><input id="f-colors" type="number" value="12" min="2" max="32"></label>
+        <label class="field"><span>Min material width (mm)</span><input id="f-material" type="number" value="1.2" min="0" step="0.01" data-testid="import-material-width"></label>
+        <label class="field"><span>Min cutout width (mm)</span><input id="f-cutout" type="number" value="0.8" min="0" step="0.01" data-testid="import-cutout-width"></label>
       </div>
       <p class="small muted">The artwork fills the sheet minus a 12.5 mm border. Fine detail (4) can take many minutes and much memory.</p>
         </div>
@@ -652,6 +654,8 @@ async function createProject() {
     outer_mm: $("#f-outer").value,
     thickness_mm: $("#f-thick").value,
     max_colors: $("#f-colors").value,
+    material_width_mm: $("#f-material").value,
+    cutout_width_mm: $("#f-cutout").value,
   });
   if (ui.planLater) params.set("plan", "0");
   if ($("#f-name").value.trim()) params.set("name", $("#f-name").value.trim());
@@ -718,6 +722,7 @@ function proposalView() {
         <span class="muted small">Automatic proposal · ${fmt(p.seconds, 1)} s${p.artwork_edits ? ` · planned from artwork you edited (${p.artwork_edits.region_recolors} artwork edit${p.artwork_edits.region_recolors === 1 ? "" : "s"})` : ""} ${infoTip("No manual layer plan is used: the sheets are proposed automatically, validated, exported to STL, reopened and checked. STEP files are exported and verified when you build the print kit.")}</span>
       </div>
       ${next}
+      ${thresholdsStale()}
       ${p.artwork_check ? artworkCheck(p.artwork_check) : ""}
       ${ready || notPlanned ? "" : `<div class="banner warn">No candidate passed every check. Nothing was edited automatically. ${obstruction.length ? "The obstruction maps (Previews) show where the planner cannot support the artwork." : "See the notes below."}${ui.state.upscale?.available ? " You can also try <strong>Upscale &amp; Retry</strong> below." : ""}</div>`}
       ${blockers.length ? `<ul class="banner error small blockers" data-testid="proposal-blockers">${blockers.map((f) => `<li title="${esc(f.code)}"><strong>${esc(humanize(f.code))}</strong> — ${esc(f.message)}</li>`).join("")}</ul>` : ""}
@@ -737,6 +742,7 @@ function proposalView() {
     ${ui.state.draft ? "" : artworkPanel()}
     ${attemptsPanel()}
     <h4 class="group-label" data-testid="more-options">More options</h4>
+    ${thresholdsPanel()}
     ${resizePanel()}
     ${upscalePanel()}
     ${cleanupPanel(p, reviewing)}
@@ -900,6 +906,49 @@ function resizePreview(v, a) {
 
 // Upscale & Retry: only while the proposal has failed. Preview (intake at the finer grid,
 // boundary checks, visible changes) first; the retry needs approval of every listed change.
+// Physical limits (D-V3-058): per-project minimum material and cutout widths.  Defaults are not
+// lower limits; values below them only add warnings.  Sheets planned with other values are stale.
+function thresholdsStale() {
+  const t = ui.state.thresholds;
+  if (!t?.stale || !t.planned) return "";
+  return `<div class="banner warn" data-testid="thresholds-stale">These sheets were planned with ${fmt(t.planned.material_width_mm, 2)} mm material / ${fmt(t.planned.cutout_width_mm, 2)} mm cutouts; the project now uses ${fmt(t.material_width_mm, 2)} / ${fmt(t.cutout_width_mm, 2)} mm. Review, accept and export wait until the sheets are planned again.
+    <div class="row" style="margin-top:6px"><button class="primary" data-action="thresholds-replan" data-testid="thresholds-replan" ${busy() ? "disabled" : ""}>Plan again with these limits</button></div></div>`;
+}
+
+function thresholdsPanel() {
+  const t = ui.state.thresholds;
+  if (!t) return "";
+  const low = t.smallest_mm ?? 0;
+  return `<details class="panel section" data-section="thresholds" data-testid="thresholds-panel" ${openAttr("thresholds", t.stale)}>
+    <summary><h3>Physical limits</h3><span class="small muted">material ${fmt(t.material_width_mm, 2)} mm · cutouts ${fmt(t.cutout_width_mm, 2)} mm${t.is_default ? " · defaults" : ""}${t.stale ? " · " + badge("warn", "re-plan needed") : ""}</span></summary>
+    <div class="section-body stack">
+      <div class="form-grid">
+        <label class="field"><span>Min material width (mm)</span><input id="t-material" type="number" step="0.01" min="${low}" value="${t.material_width_mm}" data-testid="material-width"></label>
+        <label class="field"><span>Min cutout width (mm)</span><input id="t-cutout" type="number" step="0.01" min="${low}" value="${t.cutout_width_mm}" data-testid="cutout-width"></label>
+      </div>
+      ${t.tested ? `<div class="small muted" data-testid="thresholds-tested">On this grid: material tested as ${fmt(t.tested.material_width_mm, 3)} mm, cutouts as ${fmt(t.tested.cutout_width_mm, 3)} mm${Math.abs(t.tested.widening_cutout_mm - t.tested.cutout_width_mm) > 1e-9 ? ` (widening: ${fmt(t.tested.widening_cutout_mm, 3)} mm)` : ""}.</div>` : ""}
+      ${(t.warnings || []).length ? `<ul class="banner warn small" data-testid="thresholds-warnings" style="margin:0">${t.warnings.map((w) => `<li>${esc(w)}</li>`).join("")}</ul>` : ""}
+      <div class="row">
+        <button data-action="thresholds-save" data-testid="thresholds-save" ${busy() ? "disabled" : ""}>Save</button>
+        <button class="ghost" data-action="thresholds-reset" data-testid="thresholds-reset" ${busy() || t.is_default ? "disabled" : ""}>Reset to defaults (${fmt(t.defaults.material_width_mm, 2)} / ${fmt(t.defaults.cutout_width_mm, 2)} mm)</button>
+        ${infoTip(`Smallest value at this resolution: ${fmt(low, 3)} mm (two ${fmt(t.mm_per_pixel, 3)} mm pixels).`)}
+      </div>
+    </div></details>`;
+}
+
+async function saveThresholds(reset) {
+  if (busy()) return;
+  ui.error = null;
+  const body = reset ? { reset: true } : { material_width_mm: Number($("#t-material").value), cutout_width_mm: Number($("#t-cutout").value) };
+  try {
+    await api("POST", `/api/projects/${encodeURIComponent(ui.name)}/settings/thresholds`, body);
+    await loadState();
+    render();
+  } catch (err) {
+    showError(err, "Limits not saved");
+  }
+}
+
 function upscalePanel() {
   const u = ui.state.upscale;
   if (!u?.available) return "";
@@ -2703,7 +2752,7 @@ function checkedText(d, shown) {
   if (shown?.key === "artwork") return "No located artwork or intake findings.";
   if (!c) return "No sheets to check.";
   if (shown?.key === "front") return "The front view matches the artwork (no whole-stack issue). Each layer's own issues are on its tab.";
-  return `No geometric issues found on this layer <span class="muted" title="${esc(`Every piece reaches the perimeter; unsupported below ${fmt(c.nozzle_diameter_mm, 2)} mm openings / ${fmt(c.line_width_mm, 2)} mm material — ${c.geometry_source}`)}">(connections ≥ ${fmt(c.structural_width_mm, 2)} mm, openings ≥ ${fmt(c.min_opening_mm, 2)} mm, material ≥ ${fmt(c.min_positive_feature_mm, 2)} mm)</span>.`;
+  return `No geometric issues found on this layer <span class="muted" title="${esc(`Every piece reaches the perimeter; unsupported below ${fmt(c.nozzle_diameter_mm, 2)} mm openings / ${fmt(c.line_width_mm, 2)} mm material — ${c.geometry_source}`)}">(connections ≥ ${fmt(c.structural_width_mm, 2)} mm, openings ≥ ${fmt(c.min_opening_mm, 2)} mm${c.cutout_width_mm != null && Math.abs(c.cutout_width_mm - c.min_opening_mm) > 1e-9 ? ` in the printer check, project cutout width ${fmt(c.cutout_width_mm, 2)} mm` : ""}, material ≥ ${fmt(c.min_positive_feature_mm, 2)} mm)</span>.`;
 }
 
 function issuesPanel() {
@@ -4067,6 +4116,9 @@ async function onClick(event) {
       break;
     case "create": createProject(); break;
     case "propose": submit(`${project}/propose`, {}); break;
+    case "thresholds-save": saveThresholds(false); break;
+    case "thresholds-reset": saveThresholds(true); break;
+    case "thresholds-replan": submit(`${project}/artwork/replan`, {}); break;
     case "apply-details": {
       const p = ui.state.proposal;
       const decisions = {};

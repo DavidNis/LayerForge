@@ -136,8 +136,6 @@ def test_saved_and_reloaded_stack_reuses_its_validation(stack, tmp_path) -> None
 
 
 def test_validation_key_changes_with_every_input(stack, monkeypatch) -> None:
-    from layerforge_l1.layer_optimization import DEFAULT_OPTIMIZATION_CONFIG
-
     base = validation.validation_key(stack)
     assert validation.validation_key(_copy(stack)) == base
     front = len(stack.sheets) - 1
@@ -170,13 +168,11 @@ def test_validation_key_changes_with_every_input(stack, monkeypatch) -> None:
     }
     keys = {name: validation.validation_key(s) for name, s in changed.items()}
     assert base not in keys.values() and len(set(keys.values())) == len(keys)
-    monkeypatch.setattr(validation, "DEFAULT_OPTIMIZATION_CONFIG",
-                        replace(DEFAULT_OPTIMIZATION_CONFIG, nominal_connection_width_mm=1.0))
-    assert validation.validation_key(stack) != base
-    monkeypatch.undo()
-    monkeypatch.setattr(validation, "OPENING_DIAGNOSTIC_MM", 1.0)
-    assert validation.validation_key(stack) != base
-    monkeypatch.undo()
+    # The validator widths are the stack's own (D-V3-058): each of them changes the key.
+    from layerforge_l1.geometry_thresholds import Thresholds
+
+    widths = {validation.validation_key(_copy(stack, thresholds=t)) for t in (Thresholds(1.0, 0.8), Thresholds(1.2, 1.0))}
+    assert base not in widths and len(widths) == 2
     monkeypatch.setattr(validation, "audit_connection_width", lambda *a: None)
     assert validation.validation_key(stack) != base
     monkeypatch.undo()

@@ -34,6 +34,7 @@ from scipy import ndimage
 
 from .connectivity_repair import _width_parameters
 from .hidden_width_repair import WidthRepairConfig, validation_poc_config
+from .geometry_thresholds import DEFAULT_MATERIAL_WIDTH_MM, optimization_config
 from .layer_optimization import DEFAULT_OPTIMIZATION_CONFIG, OptimizationConfig
 from .subtractive_poc import DEFAULT_CONFIG, PocConfig, RectPocConfig, _outer_and_perimeter
 
@@ -78,6 +79,9 @@ class RevealConfig:
     max_sheets: int = 24
     # Outer sheet height (y) when it differs from the width ``outer_sheet_mm`` (x); None: a square sheet.
     outer_sheet_height_mm: float | None = None
+    # Minimum retained-material (structural) width: the enforced width of the connection audit
+    # (``geometry_thresholds``, a project setting; the default is the approved 1.2 mm).
+    material_width_mm: float = DEFAULT_MATERIAL_WIDTH_MM
 
     @property
     def square(self) -> bool:
@@ -401,7 +405,7 @@ class RevealPlanner:
         self.labels = labels
         self.grid = physical_grid(config)
         self.kernel, self.width_parameters = width_kernel(
-            self.grid, margin_pixels=config.planning_margin_pixels
+            self.grid, optimization_config(config.material_width_mm), margin_pixels=config.planning_margin_pixels
         )
         _, self.perimeter = _outer_and_perimeter(self.grid)
         if cells is None:

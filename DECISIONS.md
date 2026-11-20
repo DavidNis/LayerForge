@@ -1637,3 +1637,49 @@ FDM thresholds remain generic assumptions until a print calibrates them).
 - OPEN_QUESTION: 0.8 mm single pass gave less deferred surface on the other projects (oski 5.9 mm2, seams 13.3 mm)
   at similar time; 1.2 then 0.8 gave the least everywhere (oski 5.2, dog 20.8, turtle 11.0 / 8.5 mm2) but up to
   +32 s (dog).  Not adopted; 1.2 mm kept as requested.
+
+## D-V3-058 - User-configurable minimum material and cutout widths (2026-11-20)
+
+- USER_REQUIRED: per project, a minimum material width (default 1.2 mm) and a minimum cutout width (default
+  0.8 mm), independent, both settable below the defaults (e.g. 0.8 / 0.5 mm); the defaults are not lower limits.
+- DESIGN_CHOICE: `geometry_thresholds.Thresholds` (package level, so `reveal_planner` can import it without
+  `core`).  The material width is the *enforced* width of the existing connection audit: the default is the
+  unchanged `DEFAULT_OPTIMIZATION_CONFIG` (0.8 nominal + 0.2 + 0.2); another value replaces that sum as a whole
+  (no safety added on top).  The only hard bound is technical: >= 2 pixels of the project grid (the odd raster
+  kernel `ceil(w / mpp)` must reach 3 px, else it erodes nothing and the rule silently switches off) - 0.39 mm at
+  scale 2, 0.78 mm at scale 1, 0.20 mm at scale 4.  Lower values only add warnings (fragile, below two 0.42 mm
+  lines, openings may close, below the nozzle).
+- Grid rounding is shown, not hidden: the panel shows the widths the raster tests actually apply on the
+  project grid (`geometry_thresholds.tested`): the width audit and the narrow-opening count use an odd kernel of
+  `ceil(w / mpp)` px; widening keeps its earlier `round(w / mpp) | 1` px disk, shown separately when it differs
+  (at the default 0.8 mm on the 225 mm grids, scales 1-4, both are equal).  Example: 0.3 mm at scale 4 is
+  tested as 0.488 mm, the same as 0.4 mm.
+- Nozzle limit, documented: a cutout width below the 0.4 mm nozzle is applied as set by the narrow-opening
+  count, widening, intake notes and the Simplify-tips fallback.  The ONLY check that enforces the nozzle is the
+  printer geometry check (`printkit.PrintProcess`, which requires `min_opening_mm >= nozzle_diameter_mm`):
+  `project_process` then uses the nozzle as its min opening and says so in its `source`, and the inspector's
+  "no issues" line shows the project cutout width next to the printer value.  Below the nozzle is a separate
+  warning, never a block.
+- Propagation: project record `proposal_settings.material_width_mm / cutout_width_mm` (absent = default, so old
+  records read as defaults) -> `PlanningConfig` -> `RevealConfig.material_width_mm` (planner kernel; it is in
+  `physics_key`) and `IntakeConfig` (structural-width measurement, detail notes) -> the planned `SheetStack.thresholds`,
+  saved in `sheet_stack.json` as `physical_thresholds` only when not default (default manifests and planning
+  reports are byte-for-byte as before) and carried through edits and widening.  From the stack: `validate_stack`
+  (raster width audit, vector checks, narrow-opening diagnostic; cache key), widening (narrow openings widened,
+  structure and thin guards), the issue inspector (width findings, "no issues" thresholds) and the project's
+  default geometry check (`project_process`: min opening = the cutout width, not below the 0.4 mm nozzle, since
+  narrower gaps are UNSUPPORTED for that printer anyway).
+- Staleness: the thresholds a proposal was planned with are its `planning_config`; when the project's values differ,
+  the state shows `thresholds.stale`, and starting a review, accepting the plan and building a kit are refused with
+  the planned and current values.  "Plan again with these limits" runs `artwork_replan`, which now also accepts a
+  change of limits alone and plans the artwork the sheets show (recolors, fits and their log kept).  Restoring an
+  accepted plan restores the limits it was planned with (they are part of `proposal_settings`).
+- Unchanged: connectivity (one 4-connected part reaching the perimeter), the nub tolerance, the adaptive cell
+  refinement sizes (`REFINEMENT_ROUNDS`, D-V3-057), the printer-process thresholds of an explicitly chosen process
+  in the printability estimate and kit (`PrintProcess.min_opening_mm`, `min_positive_feature_mm`).
+- OBSERVED_IN_FILE (tests/test_physical_thresholds.py): a 1.17 mm white ring and spoke cannot be the front sheet at
+  1.2 mm and is at 0.8 mm (both PASS); a disk on a 1.17 mm neck is an orphan core at 1.2 mm and passes at 0.8 mm;
+  a 0.59 mm slot counts as a narrow opening and is widened at 0.8 mm, not at 0.5 mm (only its two square ends remain
+  candidates).  Not user approved; not physically tested.
+- OPEN_QUESTION: should the project cutout width also prefill the "Min opening" of the printer process in the
+  printability estimate and kit dialog (today the process value is used there)?

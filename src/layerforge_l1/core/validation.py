@@ -4,18 +4,21 @@ Per sheet (same checks as the accepted L-1 run):
 
 * ``connectivity_repair.audit_edge_connectivity`` - one 4-neighbor component
   touching the border (no floating material);
-* ``connectivity_repair.audit_connection_width`` - 1.2 mm retained-width /
-  orphan-structural-core rule on the stack's calibrated grid;
+* ``connectivity_repair.audit_connection_width`` - retained-width /
+  orphan-structural-core rule on the stack's calibrated grid, with the stack's
+  minimum material width (``stack.thresholds``; default 1.2 mm);
 * complete shared perimeter band;
 * visible region lies inside the retained material.
 
 Sheets that carry exact vector geometry (L2) must also pass
-``vector_sheet_checks`` on that geometry, with the same 1.2 mm width.
+``vector_sheet_checks`` on that geometry, with the same width.
 
 Per stack: identical outer grid, front-view reconstruction of the target
 (frame pixels excluded, as in the planner run), and agreement between each
-sheet's visible mask and what the assembled stack actually shows.  Narrow
-openings under 0.8 mm are counted as a diagnostic only, as before.
+sheet's visible mask and what the assembled stack actually shows.  Openings
+narrower than the stack's minimum cutout width (default 0.8 mm) are counted as a
+diagnostic only, as before (the count keeps its historical key
+``narrow_openings_under_0_8mm``; ``narrow_opening_threshold_mm`` names the width).
 """
 
 from __future__ import annotations
@@ -31,10 +34,10 @@ import cv2
 import numpy as np
 
 from ..connectivity_repair import audit_connection_width, audit_edge_connectivity
-from ..layer_optimization import DEFAULT_OPTIMIZATION_CONFIG
+from ..geometry_thresholds import DEFAULT_CUTOUT_WIDTH_MM, optimization_config
 from .model import SheetStack
 
-OPENING_DIAGNOSTIC_MM = 0.8
+OPENING_DIAGNOSTIC_MM = DEFAULT_CUTOUT_WIDTH_MM  # the default; a stack's own value is stack.thresholds
 
 
 def narrow_openings(retained: np.ndarray, mm_per_pixel: float, opening_mm: float = OPENING_DIAGNOSTIC_MM) -> int:
@@ -60,7 +63,8 @@ def validate_sheet_mask(stack: SheetStack, retained: np.ndarray, visible: np.nda
     poc = grid.poc_config()
     p = grid.perimeter_pixels
     edge, _ = audit_edge_connectivity(retained)
-    width, _ = audit_connection_width(retained, visible[p:-p, p:-p], poc, DEFAULT_OPTIMIZATION_CONFIG)
+    thresholds = stack.thresholds
+    width, _ = audit_connection_width(retained, visible[p:-p, p:-p], poc, optimization_config(thresholds.material_width_mm))
     perimeter_complete = bool(retained[grid.perimeter_mask()].all())
     visible_inside = bool(not (visible & ~retained).any())
     return {
@@ -73,7 +77,8 @@ def validate_sheet_mask(stack: SheetStack, retained: np.ndarray, visible: np.nda
         "shared_perimeter_complete": perimeter_complete,
         "visible_inside_retained": visible_inside,
         "cutout_holes": cutout_hole_count(retained),
-        "narrow_openings_under_0_8mm": narrow_openings(retained, grid.mm_per_pixel),
+        "narrow_openings_under_0_8mm": narrow_openings(retained, grid.mm_per_pixel, thresholds.cutout_width_mm),
+        **({} if thresholds.cutout_is_default else {"narrow_opening_threshold_mm": thresholds.cutout_width_mm}),
         "retained_fraction": float(retained.mean()),
         "pass": edge["four_neighbor_status"] == "PASS"
         and width["status"] == "PASS"
@@ -85,10 +90,11 @@ def validate_sheet_mask(stack: SheetStack, retained: np.ndarray, visible: np.nda
 VECTOR_AREA_TOLERANCE_MM2 = 1e-6
 
 
-def minimum_width_mm() -> float:
-    """The approved 1.2 mm connection width (nominal + vectorization + CAD safety)."""
+def minimum_width_mm(stack: SheetStack | None = None) -> float:
+    """The enforced connection width: the stack's minimum material width (``stack.thresholds``), or with
+    no stack the approved default 1.2 mm (nominal + vectorization + CAD safety)."""
 
-    c = DEFAULT_OPTIMIZATION_CONFIG
+    c = optimization_config() if stack is None else optimization_config(stack.thresholds.material_width_mm)
     return c.nominal_connection_width_mm + c.vectorization_safety_mm + c.cad_conversion_safety_mm
 
 
@@ -107,7 +113,7 @@ def vector_sheet_checks(stack: SheetStack, geometry: Any) -> dict[str, Any]:
 
     width_mm, height_mm = stack.grid.raster_mm  # the geometry is in the raster frame
     band = perimeter_band(stack)
-    width = minimum_width_mm()
+    width = minimum_width_mm(stack)
     parts = polygons(geometry)
     core = geometry.buffer(-width / 2)
     cores = polygons(core)
@@ -201,7 +207,8 @@ def validation_key(stack: SheetStack) -> str:
     grid = stack.grid
     add("validate_stack v1", grid.outer_pixels, grid.perimeter_pixels, grid.outer_sheet_mm, grid.scale,
         *(() if grid.square else (grid.outer_rows,)),
-        grid.poc_config(), DEFAULT_OPTIMIZATION_CONFIG, OPENING_DIAGNOSTIC_MM, VECTOR_AREA_TOLERANCE_MM2,
+        grid.poc_config(), optimization_config(stack.thresholds.material_width_mm), stack.thresholds,
+        VECTOR_AREA_TOLERANCE_MM2,
         *(id(f) for f in (audit_edge_connectivity, audit_connection_width, validate_sheet_mask,
                           vector_sheet_checks, reconstruction, narrow_openings, cutout_hole_count)),
         stack.frame_color, stack.target_rgb, len(stack.sheets))

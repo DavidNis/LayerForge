@@ -11,6 +11,7 @@ and return a job id at once; the page polls ``/api/jobs/<id>`` for progress.
     GET  /api/projects/<p>/issues               issue inspector: located diagnostics and the images to show them on
     POST /api/projects/<p>/issues/review        {keys, state}: Needs review / Fix later / Accept risk (decision only)
     POST /api/projects/<p>/propose              re-run the L1 proposal (before a review exists)
+    POST /api/projects/<p>/settings/thresholds  {material_width_mm?, cutout_width_mm?} | {reset: true}: physical thresholds
     POST /api/projects/<p>/artwork/preview      {"at_px", "box_px"?, "color"?, "source"?} -> region / recolor preview
     POST /api/projects/<p>/artwork/sample       {"at_px"} -> eyedropper color
     POST /api/projects/<p>/artwork/fit          {"margin"?, "anchor_cut_edges"?, "manual"?} -> Fit Artwork to Canvas preview
@@ -299,6 +300,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise JobConflict(f"'{active.kind}' is still {active.status} for this project; review issues when it has finished")
             self._json(ws.review_issues(name, body.get("keys"), body.get("state")))
             return
+        if action == "settings" and len(parts) == 5 and parts[4] == "thresholds":
+            active = app.jobs.active(name)
+            if active is not None:  # a running job plans or checks with the current values
+                raise JobConflict(f"'{active.kind}' is still {active.status} for this project; change the settings when it has finished")
+            self._json(ws.set_thresholds(name, body))
+            return
         if action == "resize" and len(parts) == 5 and parts[4] in ("search", "preview", "retry"):
             ws.refuse_if_unsaved(name, "a physical resize")  # it plans the saved artwork: refused now
         if action == "propose" and len(parts) == 4:
@@ -372,6 +379,7 @@ class Handler(BaseHTTPRequestHandler):
             job = app.submit("restore_plan", name, partial(ws.restore_plan, name))
         elif action == "review" and len(parts) == 4:
             widen = ws.check_widening_choice(body.get("widen_openings"))
+            ws.refuse_if_thresholds_stale(name, "reviewing a candidate")  # refused now, not in the job
             job = app.submit("start_review", name, partial(ws.start_review, name, str(body.get("candidate", "")),
                                                            widen_openings=widen))
         elif action == "widen" and len(parts) == 4:

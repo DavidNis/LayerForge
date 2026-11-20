@@ -16,8 +16,9 @@ For every sheet (back to front, raster sheets only)::
 
 ``candidate`` splits into spots (8-connected).  Spots are removed one at a
 time, largest first, and each removal must keep the sheet structurally valid:
-one 4-neighbour component and every structural core (erosion by the 1.2 mm
-kernel of the sheet validator) connected to the perimeter.  A spot is first
+one 4-neighbour component and every structural core (erosion by the minimum
+material width kernel of the sheet validator, ``stack.thresholds``; default
+1.2 mm) connected to the perimeter.  A spot is first
 checked in a window around it (``local_change_is_safe``, a sufficient
 condition); when the window cannot decide, the whole sheet is checked with the
 validator's own criterion.  A spot must also leave no new thin material: no
@@ -48,7 +49,7 @@ import cv2
 import numpy as np
 
 from ..connectivity_repair import _core_connectivity, _width_parameters
-from ..layer_optimization import DEFAULT_OPTIMIZATION_CONFIG
+from ..geometry_thresholds import optimization_config
 from ..subtractive_poc import _outer_and_perimeter
 from .model import SheetStack
 from .printkit import PrintProcess
@@ -67,8 +68,9 @@ THIN_ISSUE_PREFILTER = True
 class WideningConfig:
     # Growth of each opening into hidden material, per side (0.35 mm = 2 px at 200 mm / scale 2).
     grow_mm: float = 0.35
-    # Openings narrower than this are the ones widened (the 0.8 mm cutout threshold).
-    min_opening_mm: float = OPENING_DIAGNOSTIC_MM
+    # Openings narrower than this are the ones widened; None: the stack's minimum cutout width
+    # (``stack.thresholds``, default 0.8 mm).
+    min_opening_mm: float | None = None
     # Candidate pixels lie within grow + margin pixels of a narrow part of an opening.
     margin_px: int = 3
     # Do not remove added pixels that would form a new narrow sliver of the opening, away from
@@ -99,7 +101,9 @@ class _Structure:
 
     def __init__(self, stack: SheetStack) -> None:
         poc = stack.grid.poc_config()
-        self.kernel_size = int(_width_parameters(poc, DEFAULT_OPTIMIZATION_CONFIG)["morphology_kernel_size_pixels"])
+        optimization = optimization_config(stack.thresholds.material_width_mm)
+        self.kernel_size = int(_width_parameters(poc, optimization)["morphology_kernel_size_pixels"])
+        self.width_mm = minimum_width_mm(stack)
         self.radius = (self.kernel_size - 1) // 2
         self.kernel = _disk(self.kernel_size)
         _, self.audit_perimeter = _outer_and_perimeter(poc)
@@ -176,7 +180,7 @@ class _ThinGuard:
 
     def __init__(self, structure: _Structure, sheet: Any, band: np.ndarray, mpp: float) -> None:
         self.kernel, self.radius = structure.kernel, structure.radius
-        width_mm = minimum_width_mm()
+        width_mm = structure.width_mm
         self.limit = max(1, int(np.ceil(width_mm * width_mm / 4 / (mpp * mpp))))
         self.band = band  # the perimeter band is not counted as material, as in the checker
         self.thin_before = self.thin(sheet.retained)
@@ -412,7 +416,7 @@ def candidate_pixels(stack: SheetStack, index: int, shown: np.ndarray, config: W
     mpp = stack.grid.mm_per_pixel
     sheet = stack.sheets[index]
     grow = max(1, int(round(config.grow_mm / mpp)))
-    disk = _disk(int(round(config.min_opening_mm / mpp)) | 1)
+    disk = _disk(int(round(opening_width_mm(stack, config) / mpp)) | 1)
     previous = np.zeros_like(sheet.retained) if previous is None else previous
     done = previous & ~sheet.retained  # removed by an earlier widening and still open
     opening = ~(sheet.retained | done) & ~outside
@@ -440,6 +444,12 @@ def candidate_pixels(stack: SheetStack, index: int, shown: np.ndarray, config: W
     return add, narrow
 
 
+def opening_width_mm(stack: SheetStack, config: WideningConfig) -> float:
+    """Openings narrower than this are widened: the config's value, else the stack's cutout width."""
+
+    return stack.thresholds.cutout_width_mm if config.min_opening_mm is None else float(config.min_opening_mm)
+
+
 def widen_openings(stack: SheetStack, config: WideningConfig = WideningConfig(),
                    previous: dict[str, np.ndarray] | None = None) -> tuple[SheetStack, dict[str, Any]]:
     """Widen narrow cutouts into hidden material; returns (stack, report).
@@ -449,6 +459,7 @@ def widen_openings(stack: SheetStack, config: WideningConfig = WideningConfig(),
     ``status`` is ``APPLIED``; otherwise it is the input."""
 
     started = time.perf_counter()
+    config = replace(config, min_opening_mm=opening_width_mm(stack, config))  # reported with the value used
     grid = stack.grid
     mpp = grid.mm_per_pixel
     count = len(stack.sheets)
@@ -487,6 +498,9 @@ def widen_openings(stack: SheetStack, config: WideningConfig = WideningConfig(),
         retained = sheet.retained.copy()
         guard = _ThinGuard(structure, sheet, grid.perimeter_mask(), mpp)
         reported = _ReportableThin(stack, index, config.min_material_mm)
+        # The prefilter skips the issue check where no structurally thin material is near: valid only
+        # when the issue check's width is not above the structural width (else always check).
+        prefilter = THIN_ISSUE_PREFILTER and config.min_material_mm <= structure.width_mm
         row["spots"] = len(order)
         # Passes until one accepts nothing: a spot refused early can pass once later spots are removed
         # (thinning hidden material until its structural core vanishes removes an orphan core).  The
@@ -512,7 +526,7 @@ def widen_openings(stack: SheetStack, config: WideningConfig = WideningConfig(),
                 if ok and not guard.allows(retained, (y0, y1, x0, x1), spot):
                     ok = False
                     thin_refused.add(c)
-                if ok and (guard.thin_nearby or not THIN_ISSUE_PREFILTER):
+                if ok and (guard.thin_nearby or not prefilter):
                     reported_checks += 1
                     if not reported.allows(retained, (y0, y1, x0, x1), spot):
                         ok = False
@@ -552,7 +566,7 @@ def widen_openings(stack: SheetStack, config: WideningConfig = WideningConfig(),
     if not removed:
         return done(NO_CHANGE, stack)
     widened = SheetStack(stack.name, grid, sheets, target_rgb=stack.target_rgb, frame_color=stack.frame_color,
-                         provenance=stack.provenance, review=stack.review)
+                         provenance=stack.provenance, review=stack.review, thresholds=stack.thresholds)
     t = time.perf_counter()
     gate = gate_checks(stack, widened, config.min_material_mm)
     report["gate_seconds"] = round(time.perf_counter() - t, 3)

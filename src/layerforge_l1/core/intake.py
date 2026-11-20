@@ -10,7 +10,8 @@ reference (technical PDF ch. 3), using the same functions unchanged:
 
 Nothing here edits the artwork to make planning succeed.  The diagnostics only
 measure: palette spacing, small colors, flatness of the source, pixels changed
-by snapping, and features narrower than the 1.2 mm structural width.  Their
+by snapping, and features narrower than the structural width (the project's
+minimum material width, default 1.2 mm; ``IntakeConfig.material_width_mm``).  Their
 findings become flags for the user; see ``propose.py``.
 """
 
@@ -29,7 +30,7 @@ from scipy import ndimage
 
 from ..connectivity_repair import _width_parameters
 from ..fullres_flatten import FlattenConfig, extract_palette, snap_to_palette
-from ..layer_optimization import DEFAULT_OPTIMIZATION_CONFIG
+from ..geometry_thresholds import DEFAULT_CUTOUT_WIDTH_MM, DEFAULT_MATERIAL_WIDTH_MM, optimization_config
 from .model import StackError, StackGrid, hex_color
 
 # Frame candidates: saturated colors that flat illustrations rarely use.  The one
@@ -67,6 +68,10 @@ class IntakeConfig:
     undrawn_step_ratio: float = 0.4
     undrawn_max_delta: float = 40.0  # OpenCV 8-bit Lab units; larger differences are never merged
     undrawn_min_boundary_px: int = 6
+    # Project physical thresholds (``geometry_thresholds``): the structural width measured against,
+    # and the opening width named in detail size notes.  Measurements only; the target is unchanged.
+    material_width_mm: float = DEFAULT_MATERIAL_WIDTH_MM
+    cutout_width_mm: float = DEFAULT_CUTOUT_WIDTH_MM
 
 
 def load_image(path: Path) -> tuple[np.ndarray, np.ndarray | None, dict[str, Any]]:
@@ -277,6 +282,18 @@ DETAIL_WIDTH_NOTES = ((0.4, "narrower than a 0.4 mm nozzle"), (0.8, "narrower th
                       (1.2, "narrower than the 1.2 mm structural width (printed by revealing it through cutouts)"))
 
 
+def detail_width_notes(config: IntakeConfig) -> tuple[tuple[float, str], ...]:
+    """``DETAIL_WIDTH_NOTES`` with the project's cutout and material widths (the defaults give exactly it)."""
+
+    if (config.cutout_width_mm, config.material_width_mm) == (DEFAULT_CUTOUT_WIDTH_MM, DEFAULT_MATERIAL_WIDTH_MM):
+        return DETAIL_WIDTH_NOTES
+    notes = [(0.4, "narrower than a 0.4 mm nozzle"),
+             (config.cutout_width_mm, f"narrower than the {config.cutout_width_mm:g} mm minimum opening"),
+             (config.material_width_mm, f"narrower than the {config.material_width_mm:g} mm structural width "
+                                        "(printed by revealing it through cutouts)")]
+    return tuple(sorted(notes, key=lambda n: n[0]))
+
+
 def _rgb_hex(rgb: Any) -> str:
     return hex_color(tuple(int(v) for v in rgb))
 
@@ -323,7 +340,7 @@ def detect_details(canvas: np.ndarray, inside: np.ndarray, palette: np.ndarray, 
             "kind": kind, "bbox_px": [int(rows.min()), int(cols.min()), int(rows.max()) + 1, int(cols.max()) + 1],
             "area_mm2": round(float(mask.sum()) * mm_per_pixel**2, 3), "width_mm": width,
             "original_hex": _rgb_hex(original), "processed_hex": _rgb_hex(palette[processed]),
-            "size_notes": [note for limit, note in DETAIL_WIDTH_NOTES if width < limit][:1],
+            "size_notes": [note for limit, note in detail_width_notes(config) if width < limit][:1],
             "_mask": mask, **extra,
         }
 
@@ -612,7 +629,7 @@ def prepare_target(
     target[:] = frame_rgb
     target[inside] = palette[labels[inside]]
 
-    width = _width_parameters(grid.poc_config(), DEFAULT_OPTIMIZATION_CONFIG)
+    width = _width_parameters(grid.poc_config(), optimization_config(config.material_width_mm))
     width_px = max(1, round(width["enforced_connection_width_mm"] / mm_per_pixel))
     # k-means can return clusters of edge blends that receive no pixel after snapping;
     # they are not materials and are reported separately instead of as palette colors.

@@ -319,6 +319,7 @@ def _rebuild(stack: SheetStack, sheets: list[Sheet], target_rgb: np.ndarray | No
             name=stack.name, grid=stack.grid, sheets=sheets,
             target_rgb=stack.target_rgb if target_rgb is None else target_rgb,
             frame_color=stack.frame_color, provenance=stack.provenance, review=stack.review,
+            thresholds=stack.thresholds,
         )
     except StackError as error:
         raise EditError(str(error)) from error

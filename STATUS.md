@@ -1361,3 +1361,9 @@ follow the light-blue body). Not user approved; no CAD exported.
   without the fix 2/3 runs FAIL (WinError 10053), with it 15/15 PASS; cancel unit + 404/409 tests 7 PASS;
   `test_stop_the_first_plan_shortly_after_it_started_then_plan_again` 10/10 PASS.  The 44 tests listed above are still
   NOT EXECUTED.  Exe + zip rebuilt after this commit.
+- 2026-11-20 - User-configurable minimum material width / minimum cutout width per project (D-V3-058).  Reviewed;
+  committed with the exe rebuilt after it.  Grid-rounded tested widths shown; nozzle limit documented.  New `geometry_thresholds.py`; planner, planning, model (manifest
+  `physical_thresholds`), validation, widening, issues, intake, workspace (settings, staleness, re-plan), server
+  (`POST /api/projects/<p>/settings/thresholds`), UI (import fields, "Physical limits" panel, stale banner).
+  Tests: new tests/test_physical_thresholds.py; targeted existing suites only (see the session report); the full
+  suite and the 44 tests listed above are NOT EXECUTED.

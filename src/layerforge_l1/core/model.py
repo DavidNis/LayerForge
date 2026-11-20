@@ -41,6 +41,7 @@ import numpy as np
 from PIL import Image
 
 from ..experimental_global_planner import exact_index
+from ..geometry_thresholds import DEFAULT_THRESHOLDS, ThresholdError, Thresholds
 from ..reveal_planner import RevealConfig, embed, physical_grid
 from ..subtractive_poc import DEFAULT_CONFIG, PocConfig
 
@@ -289,8 +290,12 @@ class SheetStack:
     provenance: dict[str, Any] = field(default_factory=dict)
     # L2 review record (base reference, edit log, validation); None for unedited stacks.
     review: dict[str, Any] | None = None
+    # Physical thresholds the stack was planned with and is checked against (D-V3-058); saved in the
+    # manifest only when they differ from the defaults, so default stacks are written as before.
+    thresholds: Thresholds = DEFAULT_THRESHOLDS
 
     def __post_init__(self) -> None:
+        self.thresholds = self.thresholds.normalized()
         self.check()
 
     # -- invariants -------------------------------------------------------
@@ -586,6 +591,8 @@ def save_stack(stack: SheetStack, directory: Path, replacing: bool = False) -> P
         "sheets": rows,
         "provenance": stack.provenance,
     }
+    if not stack.thresholds.is_default:
+        manifest["physical_thresholds"] = stack.thresholds.to_json()
     if stack.review is not None:
         manifest["review"] = stack.review
     path = directory / MANIFEST_NAME
@@ -667,8 +674,9 @@ def load_stack(path: Path) -> SheetStack:
             frame_color=artwork.get("frame_color"),
             provenance=manifest.get("provenance", {}),
             review=manifest.get("review"),
+            thresholds=Thresholds.from_json(manifest.get("physical_thresholds")),
         )
-    except StackError as error:
+    except (StackError, ThresholdError) as error:
         raise ManifestError(f"{path}: {error}") from error
     for sheet in stack.sheets:
         if sheet.geometry is not None:

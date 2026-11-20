@@ -45,6 +45,7 @@ from typing import Any, Callable
 from PIL import Image
 
 from .. import PROJECT_ROOT
+from ..geometry_thresholds import DEFAULT_THRESHOLDS, ThresholdError, Thresholds
 from ..core import review
 from ..core.editing import EDIT_OPS, write_change_image
 from ..core import cancel
@@ -269,16 +270,39 @@ def geometry_check(stack: Any, process: Any) -> dict[str, Any]:
     return entry.result()
 
 
+def project_process(thresholds: Thresholds | None = None):
+    """The default process of a project's own geometry checks (no printer process chosen): the generic
+    process with the project's minimum cutout width as its opening threshold - not below the nozzle,
+    since that printer cannot open narrower gaps at all (they are reported UNSUPPORTED either way).
+    Default thresholds give exactly ``PrintProcess()``.  An explicitly chosen process (printability
+    estimate, kit) keeps its own values."""
+
+    from dataclasses import replace
+
+    from ..core.printkit import PrintProcess
+
+    process = PrintProcess()
+    if thresholds is None or thresholds.cutout_is_default:
+        return process
+    cutout = thresholds.cutout_width_mm
+    if cutout >= process.nozzle_diameter_mm:
+        note = f"; min opening = the project's minimum cutout width ({cutout:g} mm)"
+    else:  # NOZZLE LIMIT (intentional): PrintProcess requires min_opening_mm >= nozzle_diameter_mm
+        note = (f"; min opening = the {process.nozzle_diameter_mm:g} mm nozzle (the project's {cutout:g} mm "
+                "minimum cutout width is narrower than the nozzle)")
+    return replace(process, min_opening_mm=max(cutout, process.nozzle_diameter_mm), source=process.source + note)
+
+
 def prefetch_geometry_check(stack_dir: Path) -> None:
     """Start the default-process geometry check of a saved stack in the background (errors are left to
     the caller that needs the report, which then checks again)."""
 
     def run() -> None:
         from ..core.model import load_stack
-        from ..core.printkit import PrintProcess
 
         try:
-            geometry_check(load_stack(stack_dir), PrintProcess())
+            stack = load_stack(stack_dir)
+            geometry_check(stack, project_process(stack.thresholds))
         except Exception:  # noqa: BLE001 - only a head start; the real caller reports errors
             pass
 
@@ -453,13 +477,127 @@ class Workspace:
             out["thickness_mm"] = float(settings.get("thickness_mm", 1.6))
             out["max_colors"] = int(settings.get("max_colors", 12))
             out["widen_openings"] = settings.get("widen_openings", True) is not False
+            given = {k: settings[k] for k in Workspace.THRESHOLD_KEYS if settings.get(k) not in (None, "")}
+            thresholds = Thresholds.from_json(given)
         except (TypeError, ValueError) as error:
             raise AppError(f"invalid proposal setting: {error}") from None
+        Workspace._store_thresholds(out, thresholds)
         if out["scale"] not in SCALES:
             raise AppError(f"scale must be one of {SCALES}")
         if not (out["outer_mm"] > 0 and out["thickness_mm"] > 0 and 2 <= out["max_colors"] <= 32):
             raise AppError("outer size and thickness must be positive; max colors 2..32")
+        if not thresholds.is_default:
+            from ..core.model import StackGrid
+            from ..geometry_thresholds import check
+
+            try:
+                check(thresholds, StackGrid.for_planner(out["outer_mm"], out["scale"]).mm_per_pixel)
+            except ThresholdError as error:
+                raise AppError(str(error)) from None
         return out
+
+    # -- physical thresholds (D-V3-058) -------------------------------------------------------
+    # proposal_settings keys; a key is absent while its value is the default (projects saved before
+    # D-V3-058 have neither and use the defaults).
+    THRESHOLD_KEYS = ("material_width_mm", "cutout_width_mm")
+
+    @staticmethod
+    def thresholds(record: dict[str, Any]) -> Thresholds:
+        s = record["proposal_settings"]
+        try:
+            return Thresholds.from_json({k: s[k] for k in Workspace.THRESHOLD_KEYS if k in s})
+        except ThresholdError as error:
+            raise AppError(f"the project's threshold settings are invalid: {error}") from None
+
+    @staticmethod
+    def _store_thresholds(settings: dict[str, Any], thresholds: Thresholds) -> None:
+        defaults = DEFAULT_THRESHOLDS.to_json()
+        for key, value in thresholds.normalized().to_json().items():
+            if value == defaults[key]:
+                settings.pop(key, None)
+            else:
+                settings[key] = value
+
+    def planned_thresholds(self, name: str) -> Thresholds | None:
+        """The thresholds the current sheets were planned with (None: nothing planned)."""
+
+        from ..core.propose import NOT_PLANNED
+
+        proposal = _read_json(self.path(name) / "proposal" / "proposal.json")
+        if proposal is None or proposal.get("status") == NOT_PLANNED:
+            return None
+        return Thresholds.from_json({k: v for k, v in (proposal.get("planning_config") or {}).items()
+                                     if k in self.THRESHOLD_KEYS})
+
+    def thresholds_stale(self, name: str) -> bool:
+        planned = self.planned_thresholds(name)
+        return planned is not None and planned != self.thresholds(self.record(name))
+
+    def refuse_if_thresholds_stale(self, name: str, action: str) -> None:
+        planned = self.planned_thresholds(name)
+        current = self.thresholds(self.record(name))
+        if planned is not None and planned != current:
+            raise AppError(
+                f"these sheets were planned with a minimum material width of {planned.material_width_mm:g} mm and a "
+                f"minimum cutout width of {planned.cutout_width_mm:g} mm, but the project now uses "
+                f"{current.material_width_mm:g} mm and {current.cutout_width_mm:g} mm. Plan the sheets again with the "
+                f"new settings (or set them back) before {action}.")
+
+    def _grid_mm_per_pixel(self, record: dict[str, Any]) -> float:
+        from ..core.model import StackGrid
+
+        return StackGrid.for_planner(self.sheet_outer_mm(record), self.processing_scale(record),
+                                     self.sheet_height_mm(record)).mm_per_pixel
+
+    def thresholds_view(self, name: str) -> dict[str, Any]:
+        from ..geometry_thresholds import describe
+
+        record = self.record(name)
+        current = self.thresholds(record)
+        view = describe(current, self._grid_mm_per_pixel(record))
+        planned = self.planned_thresholds(name)
+        view["planned"] = planned.to_json() if planned is not None else None
+        view["stale"] = planned is not None and planned != current
+        if view["stale"]:
+            # Planned again by ``artwork_replan``: the artwork the sheets show (with its recolors and fits,
+            # and any unplanned artwork edits), with the project's current settings.
+            view["replan"] = "artwork_replan"
+        return view
+
+    def set_thresholds(self, name: str, body: Any) -> dict[str, Any]:
+        """Change the project's physical thresholds (``{"reset": true}``: the defaults).  Values below the
+        defaults are accepted with warnings; only widths the project's grid cannot test are refused.
+        Sheets planned with other values are marked stale (review, accept and export are refused until
+        they are planned again); nothing planned is changed here."""
+
+        from ..geometry_thresholds import check
+
+        if not isinstance(body, dict):
+            raise AppError('send {"material_width_mm": ..., "cutout_width_mm": ...} or {"reset": true}')
+        unknown = sorted(set(body) - set(self.THRESHOLD_KEYS) - {"reset"})
+        if unknown:
+            raise AppError(f"unknown threshold settings {unknown}; known: {list(self.THRESHOLD_KEYS)} and reset")
+        record = self.record(name)
+        if body.get("reset") is True:
+            new = DEFAULT_THRESHOLDS
+        else:
+            values = self.thresholds(record).to_json()
+            for key in self.THRESHOLD_KEYS:
+                if key in body:
+                    if isinstance(body[key], bool) or not isinstance(body[key], (int, float, str)):
+                        raise AppError(f"{key} must be a number in mm, got {body[key]!r}")
+                    values[key] = body[key]
+            try:
+                new = Thresholds.from_json(values)
+            except ThresholdError as error:
+                raise AppError(str(error)) from None
+        try:
+            check(new, self._grid_mm_per_pixel(record))
+        except ThresholdError as error:
+            raise AppError(str(error)) from None
+        self._store_thresholds(record["proposal_settings"], new)
+        self._save_record(name, record)
+        return self.thresholds_view(name)
 
     @staticmethod
     def intake_config(record: dict[str, Any]) -> Any:
@@ -468,7 +606,9 @@ class Workspace:
         from ..core.intake import IntakeConfig
 
         s = record["proposal_settings"]
-        return IntakeConfig(max_colors=s["max_colors"], clean_speckles=s.get("clean_speckles", True) is not False)
+        t = Workspace.thresholds(record)
+        return IntakeConfig(max_colors=s["max_colors"], clean_speckles=s.get("clean_speckles", True) is not False,
+                            material_width_mm=t.material_width_mm, cutout_width_mm=t.cutout_width_mm)
 
     def propose(self, name: str, progress: Callable[..., None],
                 decisions: dict[str, Any] | None = None, plan: bool = True,
@@ -506,7 +646,8 @@ class Workspace:
                     progress("INTAKE_DETAIL_CHOICES_DROPPED", details=dropped)
         s = record["proposal_settings"]
         planning = PlanningConfig(outer_sheet_mm=self.sheet_outer_mm(record), scale=self.processing_scale(record),
-                                  thickness_mm=s["thickness_mm"], outer_sheet_height_mm=self.sheet_height_mm(record))
+                                  thickness_mm=s["thickness_mm"], outer_sheet_height_mm=self.sheet_height_mm(record),
+                                  **self.thresholds(record).to_json())
         # Planned beside the current proposal and swapped in only when it finished (as the re-plans do), so a
         # stopped or failed run leaves the previous proposal and its settings as they were.
         staging = path / "proposal.next"
@@ -638,7 +779,8 @@ class Workspace:
         staging = path / "proposal.next"
         shutil.rmtree(staging, ignore_errors=True)
         planning = PlanningConfig(outer_sheet_mm=self.sheet_outer_mm(record), scale=saved["to_scale"],
-                                  thickness_mm=s["thickness_mm"], outer_sheet_height_mm=self.sheet_height_mm(record))
+                                  thickness_mm=s["thickness_mm"], outer_sheet_height_mm=self.sheet_height_mm(record),
+                                  **self.thresholds(record).to_json())
         progress("UPSCALE_RETRY_STARTING", scale=saved["to_scale"], factor=saved["factor"])
         try:
             with cancel.interruptible():
@@ -895,7 +1037,8 @@ class Workspace:
         shutil.rmtree(staging, ignore_errors=True)
         to_height = saved.get("to_height_mm")
         planning = PlanningConfig(outer_sheet_mm=saved["to_mm"], scale=self.processing_scale(record),
-                                  thickness_mm=s["thickness_mm"], outer_sheet_height_mm=to_height)
+                                  thickness_mm=s["thickness_mm"], outer_sheet_height_mm=to_height,
+                                  **self.thresholds(record).to_json())
         progress("RESIZE_RETRY_STARTING", from_mm=saved["from_mm"], to_mm=saved["to_mm"],
                  **({"to_size_mm": saved["to_size_mm"]} if "to_size_mm" in saved else {}))
         artwork = None
@@ -1117,6 +1260,7 @@ class Workspace:
         if proposal is None or proposal["status"] == NOT_PLANNED:
             raise AppError("nothing is planned yet; there is no plan to accept")
         self.refuse_if_unsaved(name, "accepting this plan")
+        self.refuse_if_thresholds_stale(name, "accepting this plan")
         differs = self.artwork_differs(name)
         if differs:
             raise AppError(f"the artwork was edited ({differs['edits']} artwork edit(s)) after these sheets were planned; "
@@ -1310,9 +1454,7 @@ class Workspace:
 
         from ..core import issue_review as rv
         from ..core import issues as iss
-        from ..core.printkit import PrintProcess
-
-        process = PrintProcess()
+        process = project_process(stack.thresholds)
         located, _ = iss.fdm_issues(geometry_check(stack, process), source="geometry_check")
         risky = iss.number([i for i in located if i["severity"] in ("RISK", "UNSUPPORTED")
                             and rv.ROLES.get(i["kind"]) == "opening"], stack.grid)
@@ -1365,6 +1507,7 @@ class Workspace:
         rows = {c["name"]: c for c in proposal["candidates"]}
         if candidate not in rows:
             raise AppError(f"unknown candidate {candidate!r}; candidates are {sorted(rows)}")
+        self.refuse_if_thresholds_stale(name, "reviewing a candidate")
         if rows[candidate]["status"] == "PLANNING_FAILED":
             raise AppError(f"{candidate} failed planning and has no stack to review")
         # Stop (D-V3-056): switching puts both reviews back through its own rollback; a review started from
@@ -1886,6 +2029,7 @@ class Workspace:
 
     def check_artwork_matches_stack(self, name: str) -> None:
         self.refuse_if_unsaved(name, "print-kit export")
+        self.refuse_if_thresholds_stale(name, "exporting")
         differs = self.artwork_differs(name)
         if differs:
             raise AppError(f"the artwork was edited ({differs['edits']} artwork edit(s)) after these sheets were planned; "
@@ -2151,7 +2295,8 @@ class Workspace:
         if exclude is not None and (not isinstance(exclude, list) or not all(isinstance(x, str) for x in exclude)):
             raise AppError("exclude must be a list of tip ids")
         sites = tp.sites_from_issues(self._tip_issues(name))  # outside the lock: the first issue check may take seconds
-        min_width = min((s["min_width_mm"] for s in sites if s.get("min_width_mm")), default=0.8)
+        min_width = min((s["min_width_mm"] for s in sites if s.get("min_width_mm")),
+                        default=self.thresholds(self.record(name)).cutout_width_mm)
         with self._artwork_lock:
             directory, log, _ = self._artwork_log(name, create=True)
             image, sha = self._working(directory, log)
@@ -2342,7 +2487,8 @@ class Workspace:
                 edited = art.load_rgb(directory / "current.png")
             else:
                 edited = self.artwork_basis(name)[2]
-            if ctx["proposal"]["status"] != NOT_PLANNED and art.rgb_sha256(edited) == ctx["origin"]["sha256"]:
+            if (ctx["proposal"]["status"] != NOT_PLANNED and art.rgb_sha256(edited) == ctx["origin"]["sha256"]
+                    and not self.thresholds_stale(name)):
                 raise AppError("the artwork is the one the current sheets were planned from; there is nothing to re-plan")
         return log, ctx, edited
 
@@ -2376,18 +2522,32 @@ class Workspace:
         staging = path / "proposal.next"
         shutil.rmtree(staging, ignore_errors=True)
         planning = PlanningConfig(outer_sheet_mm=self.sheet_outer_mm(record), scale=self.processing_scale(record),
-                                  thickness_mm=s["thickness_mm"], outer_sheet_height_mm=self.sheet_height_mm(record))
+                                  thickness_mm=s["thickness_mm"], outer_sheet_height_mm=self.sheet_height_mm(record),
+                                  **self.thresholds(record).to_json())
         provenance = {"region_recolors": len(edits), "base_sha256": log["base"]["sha256"] if log else origin["sha256"],
                       "base_origin": log["base"]["origin"] if log else origin, "artwork_sha256": edited_sha,
                       "log": "artwork_edits/edits.json" if edits else None}
-        progress("ARTWORK_REPLAN_STARTING", edits=len(edits))
+        artwork = {"target_rgb": edited, "provenance": provenance, "frame_color": log["base"]["frame_color"],
+                   "composition_ops": self._composition_chain(proposal, log)} if edits else None
+        kept_log = None
+        if not edits and (proposal.get("artwork_edits")
+                          or art.rgb_sha256(art.load_rgb(path / "proposal" / "intake" / "target.png")) != edited_sha):
+            # Only the physical thresholds changed (D-V3-058): plan the artwork these sheets show again,
+            # with its recolors and fits; its edit log stays with the new proposal.
+            artwork = {"target_rgb": edited, "frame_color": proposal["frame_color"],
+                       "composition_ops": list(proposal.get("composition_ops") or []),
+                       "provenance": {**(proposal.get("artwork_edits") or {"region_recolors": 0, "log": None}),
+                                      "artwork_sha256": edited_sha}}
+            if (path / "proposal" / "artwork_edits").is_dir():
+                kept_log = path / "proposal" / "artwork_edits"
+        progress("ARTWORK_REPLAN_STARTING", edits=len(edits), thresholds_changed=self.thresholds_stale(name))
         try:
             with cancel.interruptible():
                 result = propose(path / record["source"]["file"], staging, self.intake_config(record),
                                  ProposalConfig(planning=planning), progress, record.get("detail_decisions") or None,
-                                 artwork={"target_rgb": edited, "provenance": provenance,
-                                          "frame_color": log["base"]["frame_color"],
-                                          "composition_ops": self._composition_chain(proposal, log)} if edits else None)
+                                 artwork=artwork)
+                if kept_log is not None:
+                    shutil.copytree(kept_log, staging / "artwork_edits")
         except StackError as error:
             shutil.rmtree(staging, ignore_errors=True)
             raise AppError(f"could not plan from the edited artwork: {error}") from None
@@ -2639,7 +2799,7 @@ class Workspace:
             # sheets, with the process of the last estimate if there is one, else the generic default.
             from ..core.printkit import PrintProcess
 
-            process = PrintProcess(**estimate["process"]) if estimate is not None else PrintProcess()
+            process = PrintProcess(**estimate["process"]) if estimate is not None else project_process(stack.thresholds)
             report = geometry_check(stack, process)
             located, other = iss.fdm_issues(report, source="geometry_check")
             issues += located
@@ -2710,7 +2870,8 @@ class Workspace:
 
             proc = (estimate if current else report)["process"]
             checks = {"geometry_source": next(s["label"] for s in sources if s["id"] in ("fdm_estimate", "geometry_check")),
-                      "structural_width_mm": minimum_width_mm(), "min_opening_mm": proc["min_opening_mm"],
+                      "structural_width_mm": minimum_width_mm(stack), "min_opening_mm": proc["min_opening_mm"],
+                      **({} if stack.thresholds.cutout_is_default else {"cutout_width_mm": stack.thresholds.cutout_width_mm}),
                       "nozzle_diameter_mm": proc["nozzle_diameter_mm"],
                       "min_positive_feature_mm": proc["min_positive_feature_mm"], "line_width_mm": proc["line_width_mm"]}
         draft_state = _read_json(path / "draft" / "state.json") if review_manifest.is_file() else None
@@ -2753,6 +2914,7 @@ class Workspace:
             state["upscale"] = self._upscale_view(name, path, record, proposal)
             state["resize"] = self._resize_view(name, path, record, proposal)
             state["artwork"] = self._artwork_view(name, path, proposal)
+        state["thresholds"] = self.thresholds_view(name)
         state["checkpoint"] = self._checkpoint_view(path, record)
         if name in self.recovered:
             state["checkpoint"]["recovered"] = self.recovered[name]

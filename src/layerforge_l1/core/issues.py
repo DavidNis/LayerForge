@@ -148,14 +148,14 @@ def sheet_issues(stack: SheetStack) -> list[dict[str, Any]]:
     """Validation findings of every sheet, located (the same audits as ``validate_sheet_mask``)."""
 
     from ..connectivity_repair import audit_connection_width
-    from ..layer_optimization import DEFAULT_OPTIMIZATION_CONFIG
+    from ..geometry_thresholds import optimization_config
     from .validation import minimum_width_mm
 
     grid = stack.grid
     poc = grid.poc_config()
     p, mm = grid.perimeter_pixels, grid.mm_per_pixel
     perimeter = grid.perimeter_mask()
-    nominal = minimum_width_mm()
+    nominal = minimum_width_mm(stack)
     issues: list[dict[str, Any]] = []
     for sheet in stack.sheets:
         retained, visible = sheet.retained, sheet.visible
@@ -173,7 +173,8 @@ def sheet_issues(stack: SheetStack) -> list[dict[str, Any]]:
                 {"label": "rule", "text": "every material piece must reach the shared perimeter"},
                 {"check": "four_neighbor (audit_edge_connectivity)", "visible_pixels": int((visible & piece).sum())},
                 alt_artwork=bool((visible & piece).any())))
-        report, maps = audit_connection_width(retained, visible[p:-p, p:-p], poc, DEFAULT_OPTIMIZATION_CONFIG)
+        report, maps = audit_connection_width(retained, visible[p:-p, p:-p], poc,
+                                              optimization_config(stack.thresholds.material_width_mm))
         kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (report["morphology_kernel_size_pixels"],) * 2)
         for row in report["orphan_structural_core_details"]:
             core = maps["core_labels"] == row["component"]
