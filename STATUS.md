@@ -1341,3 +1341,17 @@ follow the light-blue body). Not user approved; no CAD exported.
   test_job_cancel (fresh-process imports fail before the fix, pass after); targeted planner/cancel/CLI/app/launcher
   suites 104 PASS / 0 FAIL / 0 SKIP; rebuilt exe + zip (2026-11-20 10:20, SHA-256
   7bd7f86acebdc44025fc4e371320718d2ea29ecbd7fae196ee9e8392e991a5de), tests/test_windows_build.py 9 PASS one at a time.
+
+- 2026-11-20 - Targeted refinement of cells deferred by the cell size (D-V3-057). Committed; exe rebuilt after the
+  commit (trial build).  Files: reveal_planner.py (`deferred_cells`, `refine_deferred`, `cell_depths`, cancel check
+  in `refine_cells`), core/planning.py (`refine_deferred` setting, acceptance, stack build helper),
+  tests/test_deferred_refinement.py (6 new), test_l0_core + test_shared_evaluations (expectations for the new step:
+  the direct sequence includes it; nested timings ignored).  Tests: new 6 PASS; planning-related run stopped by low
+  memory after 197 of 241 (failures there: the two updated tests, now PASS, and the Stop test below).
+  NOT EXECUTED (pending): the remaining 44 regression tests - the rest of tests/test_job_cancel.py,
+  tests/test_l4_app.py, tests/test_artwork_recolor.py.
+  Stop test `test_stop_the_first_plan_shortly_after_it_started_then_plan_again`: intermittent ConnectionAbortedError
+  (WinError 10053) on `POST /api/jobs/<id>/cancel` ~1.7 s in, 3/24 runs with this change and 1/27 without it
+  (pre-existing, independent of planning).  Cause: the cancel reply is sent without reading the request body
+  (`server.py` `_post`, from 52bdb2e); `_drain_body` covers only error replies.  Not fixed here.
+  No saved project, kit or golden reference changed.

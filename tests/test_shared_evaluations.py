@@ -92,7 +92,9 @@ def test_plans_are_identical_with_and_without_sharing(monkeypatch) -> None:
         assert [s.color for s in stack.sheets] == [s.color for s in alone.sheets]
         for a, b in zip(stack.sheets, alone.sheets):
             assert np.array_equal(a.retained, b.retained) and np.array_equal(a.visible, b.visible)
-        drop = lambda r: {k: v for k, v in r.items() if "seconds" not in k}  # noqa: E731
+        def drop(r):  # timings differ between runs, also inside nested logs (deferred refinement)
+            return {k: drop(v) if isinstance(v, dict) else v for k, v in r.items() if "seconds" not in k}
+
         assert drop(report) == drop(alone_report)
 
 

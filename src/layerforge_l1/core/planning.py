@@ -12,7 +12,12 @@ their neighbors) are re-cut finer and the closure repeated
 (``RevealPlanner.closure_with_refinement``, bounded).  Physical rules are
 unchanged; a feasible first closure takes exactly the original path.
 
-and packages the result as a ``SheetStack``.  Other planners in the package
+After a complete plan, cells shown on a deeper sheet only because of the cell
+size are re-cut at the first refinement level and the same color order is
+replayed (``RevealPlanner.refine_deferred``, D-V3-057); the result is kept only
+when it is better and validates (``_refine_deferred``), else the plan is unchanged.
+
+The result is packaged as a ``SheetStack``.  Other planners in the package
 (CP-SAT ``experimental_global_planner``, ``width_aware_planner``,
 ``subtractive_poc``, ``layer_optimization``) are experimental predecessors and
 are not called here.
@@ -28,7 +33,7 @@ from typing import Any
 import numpy as np
 
 from ..experimental_global_planner import exact_index
-from ..reveal_planner import RevealConfig, RevealPlanner
+from ..reveal_planner import DEFERRED_MIN_GAIN_MM2, RevealConfig, RevealPlanner, native_mm_per_pixel
 from .model import Sheet, SheetStack, StackError, StackGrid, hex_color
 
 PLANNER_ID = "layerforge_l1.reveal_planner.RevealPlanner/per_cell"
@@ -61,6 +66,9 @@ class PlanningConfig:
     refinement_extra_rings: int = 0
     # Outer sheet height (y) when it differs from the width ``outer_sheet_mm`` (x); None: a square sheet.
     outer_sheet_height_mm: float | None = None
+    # After a complete plan: re-cut cells deferred to a deeper sheet only by the cell size and keep the
+    # result when it is better (``_refine_deferred``); False plans exactly as before.
+    refine_deferred: bool = True
 
     def reveal_config(self, frame_label: int | None) -> RevealConfig:
         return RevealConfig(
@@ -80,6 +88,73 @@ def _without_square_height(config: dict[str, Any]) -> dict[str, Any]:
     if config.get("outer_sheet_height_mm") is None:
         config.pop("outer_sheet_height_mm", None)
     return config
+
+
+# The refined plan is kept only if no visible surface moves back by more than this share of the
+# surface it brings forward (the replay should move nothing back; this guards the exceptions).
+DEFERRED_MAX_BACK_SHARE = 0.1
+
+
+def _visible_depth(planner: RevealPlanner, reveals: list[np.ndarray]) -> np.ndarray:
+    """Artwork-grid map: front-to-back index of the sheet each pixel is seen on (-1: frame)."""
+
+    return planner.cell_depths(reveals)[planner.native_cells]
+
+
+def depth_summary(depth: np.ndarray, mm2_per_pixel: float, thickness_mm: float) -> dict[str, float]:
+    """Depth of the visible surface below the front face (mm): maximum, area-weighted mean."""
+
+    shown = depth[depth >= 0]
+    return {"max_visible_depth_mm": round(float(shown.max()) * thickness_mm, 2) if shown.size else 0.0,
+            "mean_visible_depth_mm": round(float(shown.mean()) * thickness_mm, 3) if shown.size else 0.0,
+            "visible_area_mm2": round(shown.size * mm2_per_pixel, 1)}
+
+
+def _refine_deferred(planner, colors, reveals, reveal_config, config, build) -> tuple[Any, dict[str, Any]]:
+    """Targeted refinement of a complete plan; returns (refined (planner, colors, reveals, stack) or None, log).
+
+    Kept only when the replay (``RevealPlanner.refine_deferred``) uses no extra sheet, brings at least
+    ``DEFERRED_MIN_GAIN_MM2`` of visible surface forward, moves almost nothing back, passes
+    ``validate_stack`` and reproduces the front view exactly.
+    """
+
+    from .validation import validate_stack  # (core.validation is not needed otherwise)
+
+    started = time.perf_counter()
+    candidate, log = planner.refine_deferred(colors, reveals)
+    if candidate is None:
+        return None, log
+    fine, fine_colors, fine_reveals = candidate
+    mm2 = native_mm_per_pixel(reveal_config, planner.native_cells.shape[1]) ** 2
+    before, after = _visible_depth(planner, reveals), _visible_depth(fine, fine_reveals)
+    forward = float((after < before).sum()) * mm2
+    back = float((after > before).sum()) * mm2
+    log.update(sheets_before=len(colors), sheets_after=len(fine_colors),
+               surface_forward_mm2=round(forward, 2), surface_back_mm2=round(back, 2),
+               depth_before=depth_summary(before, mm2, config.thickness_mm),
+               depth_after=depth_summary(after, mm2, config.thickness_mm),
+               seam_mm_before=round(planner.seam_report(reveals)["seam_edge_length_mm"], 1),
+               seam_mm_after=round(fine.seam_report(fine_reveals)["seam_edge_length_mm"], 1))
+    reason = None
+    if len(fine_colors) > len(colors):
+        reason = "more sheets"
+    elif forward < DEFERRED_MIN_GAIN_MM2:
+        reason = "too little visible surface moves forward"
+    elif back > DEFERRED_MAX_BACK_SHARE * forward:
+        reason = "visible surface would move back"
+    stack = None
+    if reason is None:
+        stack = build(fine, fine_colors, fine_reveals)
+        validation = validate_stack(stack)
+        mismatched = validation["reconstruction"].get("mismatched_pixels")
+        log.update(validation=validation["status"], reconstruction_mismatched_pixels=mismatched)
+        if validation["status"] != "PASS" or mismatched != 0:
+            reason = "the refined stack does not validate"
+    log.update(used=reason is None, seconds=round(log["seconds"] + time.perf_counter() - started, 1))
+    if reason is not None:
+        log["reason"] = reason
+        return None, log
+    return (fine, fine_colors, fine_reveals, stack), log
 
 
 def plan_stack(
@@ -156,31 +231,42 @@ def plan_stack(
         raise PlanningError(f"beam search ended {plan['status']} within {reveal_config.max_sheets} sheets", report)
     colors, reveals, eliminated = planner.eliminate_sheets(plan["front_to_back_colors"], plan["reveals"])
     report["eliminated_sheets"] = eliminated
+
+    def build(planner: RevealPlanner, colors: list[int], reveals: list[np.ndarray]) -> SheetStack:
+        materialized = planner.materialize(reveals)
+        sheets = []
+        for depth in range(len(colors) - 1, -1, -1):  # back to front
+            back_index = len(colors) - 1 - depth
+            color = hexes[colors[depth]]
+            sheets.append(
+                Sheet(
+                    id=f"layer_{back_index:02d}_{color[1:].lower()}",
+                    color=color,
+                    retained=materialized[depth]["physical_mask"].astype(bool),
+                    visible=materialized[depth]["visible_mask"].astype(bool),
+                    thickness_mm=config.thickness_mm,
+                )
+            )
+        return SheetStack(
+            name=name,
+            grid=grid,
+            sheets=sheets,
+            target_rgb=target_rgb,
+            frame_color=hexes[frame_label] if frame_label is not None else None,
+            provenance={"generated_by": PLANNER_ID, "planning": report},
+        )
+
+    stack = None
+    if config.refine_deferred:
+        check_cancelled()
+        refined, report["deferred_refinement"] = _refine_deferred(planner, colors, reveals, reveal_config, config, build)
+        if refined is not None:
+            planner, colors, reveals, stack = refined
+            report["cells_after_deferred_refinement"] = planner.cell_count
     report["sheet_count"] = len(colors)
     report["front_to_back_colors"] = [hexes[c] for c in colors]
     report["seams"] = planner.seam_report(reveals)
-    materialized = planner.materialize(reveals)
+    if stack is None:
+        stack = build(planner, colors, reveals)
     report["planning_seconds"] = round(time.perf_counter() - started, 1)
-
-    sheets = []
-    for depth in range(len(colors) - 1, -1, -1):  # back to front
-        back_index = len(colors) - 1 - depth
-        color = hexes[colors[depth]]
-        sheets.append(
-            Sheet(
-                id=f"layer_{back_index:02d}_{color[1:].lower()}",
-                color=color,
-                retained=materialized[depth]["physical_mask"].astype(bool),
-                visible=materialized[depth]["visible_mask"].astype(bool),
-                thickness_mm=config.thickness_mm,
-            )
-        )
-    stack = SheetStack(
-        name=name,
-        grid=grid,
-        sheets=sheets,
-        target_rgb=target_rgb,
-        frame_color=hexes[frame_label] if frame_label is not None else None,
-        provenance={"generated_by": PLANNER_ID, "planning": report},
-    )
     return stack, report

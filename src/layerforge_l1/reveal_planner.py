@@ -312,6 +312,7 @@ def refine_cells(
     regions = list(int(r) for r in cell_region)
     boxes = ndimage.find_objects(native_cells + 1)
     for parent in np.flatnonzero(targets):
+        check_cancelled()  # Stop in the app (no effect otherwise)
         box = boxes[parent]
         if box is None:
             continue
@@ -352,6 +353,14 @@ def refine_cells(
 # Bounded local refinement after an infeasible closure: (tile mm, min cell mm2, neighbor rings).
 # Rings are added only when the blocked cells alone do not resolve.
 REFINEMENT_ROUNDS: tuple[tuple[float, float, int], ...] = ((1.2, 0.3, 0), (1.2, 0.3, 1), (0.8, 0.1, 1), (0.8, 0.1, 2))
+
+# Targeted refinement after a feasible plan (``RevealPlanner.refine_deferred``): cells shown on a deeper
+# sheet than an earlier sheet of the same color that could have shown part of them are re-cut with the
+# first refinement level, with this many neighbor rings.
+DEFERRED_REFINEMENT: tuple[float, float, int] = (REFINEMENT_ROUNDS[0][0], REFINEMENT_ROUNDS[0][1], 1)
+# Skip it when the deferred cells could bring less visible surface forward than this (mm2, an upper
+# bound measured before refining): about two 1.2 mm cells.
+DEFERRED_MIN_GAIN_MM2 = 3.0
 
 
 # Shared evaluations (performance Step 6): candidates of one proposal (beam scores, wider
@@ -648,6 +657,90 @@ class RevealPlanner:
             if wider_closure["feasible"]:
                 planner, closure = wider, wider_closure
         return planner, closure, log
+
+    def cell_depths(self, reveals: list[np.ndarray]) -> np.ndarray:
+        """Front-to-back index of the sheet that shows each cell (-1: never shown, e.g. the frame)."""
+
+        depth = np.full(self.cell_count, -1, dtype=np.int32)
+        for index, reveal in enumerate(reveals):
+            depth[reveal] = index
+        return depth
+
+    def deferred_cells(self, colors: list[int], reveals: list[np.ndarray]) -> tuple[np.ndarray, float]:
+        """Cells shown deeper than an earlier sheet of their color that could have shown part of them.
+
+        For each sheet with a later sheet of the same color, the later cells next to its visible cells
+        are added to its reveal and checked once with the planner's own support rule.  A cell that is
+        not wholly unsupported there was deferred because the whole cell had to move, i.e. because of
+        the cell size, not because of the physics.  Returns the cells and an upper bound (mm2) of
+        their supportable area on the earlier sheet.
+        """
+
+        depth = self.cell_depths(reveals)
+        inside = self.cell_map >= 0
+        area = np.bincount(self.cell_map[inside], minlength=self.cell_count)
+        deferred = np.zeros(self.cell_count, dtype=bool)
+        supportable = 0
+        covered = self.start_covered.copy()
+        for index, (color, reveal) in enumerate(zip(colors, reveals)):
+            later = (self.cell_color == color) & (depth > index)
+            if later.any():
+                near = self.neighbor_cells(reveal, 1) & later
+                if near.any():
+                    bad = self.unsupported_pixels(covered, reveal | near)
+                    bad_area = np.bincount(self.cell_map[bad & inside], minlength=self.cell_count)
+                    partly = near & (bad_area < area)
+                    deferred |= partly
+                    supportable += int((area - bad_area)[partly].sum())
+            covered |= reveal
+        return deferred, supportable * self.width_parameters["mm_per_pixel"] ** 2
+
+    def refine_deferred(
+        self, colors: list[int], reveals: list[np.ndarray]
+    ) -> tuple[tuple["RevealPlanner", list[int], list[np.ndarray]] | None, dict[str, Any]]:
+        """Re-cut the cells deferred by the cell size (``deferred_cells``) and replay the plan.
+
+        The deferred cells and ``DEFERRED_REFINEMENT`` neighbor rings are cut finer (the existing
+        ``refine_cells``); the same color sequence is then replayed with maximal reveals over the new
+        cells, so the colors are not reordered and no sheet is added; emptied sheets are dropped.
+        Finer cells normally reveal at least as much at each sheet (the coarse reveal is a union of
+        fine cells), but the nub and orphan-core checks do not guarantee it: a replay that does not
+        cover every cell is rejected (seen with 0.8 mm cells, never with these).  The physical rules
+        are unchanged.  Returns ``(planner, colors, reveals)`` or None (nothing worth refining, or the
+        replay did not cover every cell), and a log.  The caller decides whether to keep the result.
+        """
+
+        started = time.perf_counter()
+        deferred, estimate = self.deferred_cells(colors, reveals)
+        log: dict[str, Any] = {"deferred_cells": int(deferred.sum()), "estimated_gain_mm2": round(estimate, 2)}
+        if estimate < DEFERRED_MIN_GAIN_MM2:
+            log.update(used=False, reason="no deferred surface worth refining",
+                       seconds=round(time.perf_counter() - started, 1))
+            return None, log
+        tile_mm, min_cell_mm2, rings = DEFERRED_REFINEMENT
+        targets = self.neighbor_cells(deferred, rings) & ~self.start_covered
+        fine = self.refined(targets, tile_mm, min_cell_mm2)
+        log.update(tile_mm=tile_mm, min_cell_mm2=min_cell_mm2, neighbor_rings=rings,
+                   cells_refined=int(targets.sum()), pixels_refined=int(targets[self.native_cells].sum()),
+                   cells_after=fine.cell_count)
+        if fine.cell_count == self.cell_count:  # no cell was split: they are already this fine
+            log.update(used=False, reason="the deferred cells are already at the refinement size",
+                       seconds=round(time.perf_counter() - started, 1))
+            return None, log
+        covered = fine.start_covered.copy()
+        fine_colors: list[int] = []
+        fine_reveals: list[np.ndarray] = []
+        for color in colors:
+            reveal, _ = fine.maximal_reveal(covered, color)
+            if reveal.any():
+                fine_colors.append(color)
+                fine_reveals.append(reveal)
+                covered |= reveal
+        log.update(replay_complete=bool(covered.all()), seconds=round(time.perf_counter() - started, 1))
+        if not covered.all():
+            log.update(used=False, reason="the replay with finer cells did not cover every cell")
+            return None, log
+        return (fine, fine_colors, fine_reveals), log
 
     def beam_search(self) -> dict[str, Any]:
         """Shortest color sequence of maximal reveals, bounded beam."""

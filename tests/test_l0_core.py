@@ -65,12 +65,17 @@ def _copy(stack: core.SheetStack, **changes) -> core.SheetStack:
 
 
 # -- planner integration ---------------------------------------------------------
-def test_plan_stack_reproduces_the_direct_planner_sequence(target, stack) -> None:
+def test_plan_stack_reproduces_the_direct_planner_sequence(target, planned) -> None:
+    stack, report = planned
     labels = _fixture()
     planner = RevealPlanner(labels, CONFIG.reveal_config(None))
     assert planner.closure()["feasible"]
     plan = planner.beam_search()
     colors, reveals, _ = planner.eliminate_sheets(plan["front_to_back_colors"], plan["reveals"])
+    # The targeted refinement of cells deferred by the cell size, when plan_stack kept it.
+    refined, _ = planner.refine_deferred(colors, reveals)
+    if report["deferred_refinement"]["used"]:
+        planner, colors, reveals = refined
     sheets = planner.materialize(reveals)
     assert len(stack.sheets) == len(sheets) == 6
     for mine, direct, color in zip(stack.front_to_back, sheets, colors):

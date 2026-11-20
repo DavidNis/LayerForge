@@ -1610,3 +1610,30 @@ FDM thresholds remain generic assumptions until a print calibrates them).
 - LIMITATION: inside the automatic widening (scale 2 sailboat ~3.7 s) and the geometry check there is no check
   point; a Stop takes effect at the next step (validation / previews).
 
+## D-V3-057 - Targeted refinement of cells deferred by the cell size (2026-11-20)
+
+- OBSERVED_IN_FILE (oski paw investigation, 2026-11-19): with 3.9 mm cells, `_maximal_reveal` drops a whole cell
+  when any pixel in it is unsupported, so open surface next to a sub-1.2 mm gap was moved to a deeper sheet of the
+  same color (rectangular holes on the front sheet, 61.1 mm seams, ~108 mm2 pushed deeper only by the cell size).
+  The existing refinement ran only when the closure was infeasible.
+- DESIGN_CHOICE: after a complete plan (`plan_stack`, `PlanningConfig.refine_deferred`, default on),
+  `RevealPlanner.deferred_cells` finds cells shown deeper than an earlier sheet of their color that is not
+  wholly unsupported for them (one support check per such sheet, the planner's own rule); if they could bring at
+  least `DEFERRED_MIN_GAIN_MM2` (3 mm2) forward, they and one neighbor ring are re-cut with the existing first
+  refinement level (1.2 mm / 0.3 mm2, `refine_cells`) and the same color order is replayed with maximal reveals
+  (`refine_deferred`): no reordering, no added sheet, emptied sheets dropped.  Kept only if: the replay covers
+  every cell, sheets not more, >= 3 mm2 of visible surface moves forward, surface moved back <= 10 % of that
+  (measured 0 in every case), `validate_stack` PASS and exact front-view reconstruction; otherwise the original
+  plan is returned unchanged.  Skipped (0.2-0.4 s) when the deferred cells are already at 1.2 mm.  Width, cutout
+  and connectivity rules are untouched; the whole artwork is never refined by this step.  Report key
+  `deferred_refinement`.
+- Evidence (scratch evaluation, off/on, fresh process each): oski 8/8 sheets, seams 61.1 -> 23.2 mm, deferred
+  surface 122.3 -> 20.9 mm2; reference projects oscariko, us, vaporion, turtle, dog, van_gogh_optB and the sailboat
+  all PASS with 0 mismatched pixels, sheet counts equal or lower (dog 20 -> 18, 21 -> 18), no surface moved back,
+  +0.5-4 s planning, +15-80 MB peak memory.  Not user approved; not physically tested.
+- UNVERIFIED_INFERENCE corrected by experiment: finer cells are not guaranteed to reveal at least as much (the nub
+  and orphan-core checks are not monotone).  With 0.8 mm / 0.1 mm2 the replay failed to cover every cell on `us`
+  (both tried candidates; correctly rejected, ~20 s spent).  Never observed at 1.2 mm.
+- OPEN_QUESTION: 0.8 mm single pass gave less deferred surface on the other projects (oski 5.9 mm2, seams 13.3 mm)
+  at similar time; 1.2 then 0.8 gave the least everywhere (oski 5.2, dog 20.8, turtle 11.0 / 8.5 mm2) but up to
+  +32 s (dog).  Not adopted; 1.2 mm kept as requested.
