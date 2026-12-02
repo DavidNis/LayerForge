@@ -165,7 +165,7 @@ try {
   // 3a. Review Layers has no sheet-geometry tools.  Projects can still hold geometry edits (made by the
   // earlier UI, or by scripts through the unchanged edit API): make them through the API here, then reload.
   results.review_tools = await evaluate(`document.querySelectorAll(${JSON.stringify('#tab-body [data-tool], #tab-body .toolbar, #tab-body [data-action="apply-pending"]')}).length`);
-  const reviewProject = await text("h1");
+  const reviewProject = await evaluate(`decodeURIComponent(location.hash.split("/")[1])`);  // the project id (the title shows its display name)
   const frontSheet = await evaluate(`document.querySelector('[data-testid="layer-row"]').dataset.sheet`);
   const apiEdit = (op) => evaluate(`(async () => {
     const r = await fetch("/api/projects/" + encodeURIComponent(${JSON.stringify(reviewProject)}) + "/edit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ op: ${JSON.stringify(op)} }) });
@@ -244,91 +244,148 @@ try {
   await shot("06_review_after_reload");
   step("reloaded", { history: results.history_after_reload, rim: results.rim_after_reload });
 
-  // 4. printability estimate of the draft
-  await clickSel('[data-action="tab"][data-tab="printability"]');
-  await clickSel('[data-action="run-printability"]');
-  await waitFor(`document.querySelector('[data-testid="printability-result"]') && ${idle}`, "printability", 300000);
-  results.printability = await text('[data-testid="printability-result"] h3');
-  // The findings table is folded under "Findings table" (the Issues inspector shows them on the sheets): read its text.
-  results.findings = await evaluate(`[...document.querySelectorAll('[data-testid="findings"] tbody tr')].map((r) => r.textContent.replace(/\\s+/g, " ").trim())`);
+  // 4. printability estimate of the layers: in Review layers -> Issues (no separate Printability page any more)
+  results.printability_tab = await evaluate(`Boolean(document.querySelector('[data-tab="printability"]'))`);
+  await clickSel('[data-action="tab"][data-tab="review"]');
+  await waitFor(`!!document.querySelector('[data-testid="run-printability"]') && ${idle}`, "printability line in Issues");
+  results.printability_before = await text('[data-testid="printability-line"]');
+  await clickSel('[data-testid="run-printability"]');
+  await waitFor(`/Risks reported|No risks found|Unsupported/.test(document.querySelector('[data-testid="printability-line"]')?.innerText || "") && ${idle}`, "printability", 300000);
+  results.printability = await text('[data-testid="printability-line"]');
+  results.issue_summary = await text('[data-testid="insp-summary"]');
   results.fdm_card = await text('[data-testid="status-fdm"]');
+  // An old link to the Printability page opens Review layers.
+  const here = await evaluate("location.hash");
+  await evaluate(`location.hash = location.hash.replace(/[/][^/]*$/, "/printability"); true`);
+  await waitFor(`location.hash.endsWith("/review")`, "old printability link -> review");
+  results.old_printability_link = await evaluate("location.hash");
+  await evaluate(`location.hash = ${JSON.stringify("")} + ${JSON.stringify(here)}; true`);
   await shot("07_printability");
-  step("printability", { status: results.printability, findings: results.findings.length });
+  step("printability", { status: results.printability.split("\n")[0] });
 
   // 5. print kit
   await clickSel('[data-action="tab"][data-tab="kit"]');
-  results.bambu_option_default = await evaluate(`document.querySelector("#kit-bambu")?.checked`);
-  await evaluate(`(() => { const box = document.querySelector("#kit-bambu"); box.checked = true; box.dispatchEvent(new Event("change", { bubbles: true })); })()`);
-  results.bambu_printer_enabled = await evaluate(`!document.querySelector("#kit-bambu-printer").disabled`);
+  // One printer choice: none is preselected; choosing a Bambu printer turns its project on and sets the bed.
+  results.printer_default = await evaluate(`document.querySelector("#kit-printer")?.value ?? null`);
+  results.bambu_option_before_printer = await evaluate(`Boolean(document.querySelector("#kit-bambu"))`);
+  await evaluate(`(() => { const s = document.querySelector("#kit-printer"); s.value = "Bambu Lab P1S 0.4 nozzle"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  await waitFor(`!!document.querySelector("#kit-bambu")`, "Bambu option after choosing the printer");
+  results.bambu_option_default = await evaluate(`document.querySelector("#kit-bambu").checked`);
+  results.bed_from_printer = await evaluate(`[...document.querySelectorAll('[data-testid="kit-advanced"] input[disabled]')].map((i) => i.value)`);
   await clickSel('[data-action="build-kit"]');
   await waitFor(`document.querySelector('[data-testid="kit-card"]') && ${idle}`, "kit", 600000);
-  // Completed-kit state: headline, one filled primary action, sections collapsed, warnings visible.
+  // Completed-kit state: headline, one filled primary action, one row of checks, sections collapsed.
   const sectionsOpen = `[...document.querySelectorAll('section.kit-card [data-testid^="kit-section-"]')].map((d) => d.open)`;
   results.kit_ui = {
     title: await text('[data-testid="kit-title"]'),
     primary_buttons: await evaluate(`[...document.querySelectorAll('#tab-body .primary')].filter((e) => e.checkVisibility()).map((e) => e.innerText.trim())`),
+    actions: await evaluate(`[...document.querySelectorAll('[data-testid="kit-actions"] > *')].map((e) => e.innerText.trim())`),
     download_class: await evaluate(`document.querySelector('[data-testid="kit-download"]').className`),
     guide_href: await evaluate(`document.querySelector('[data-testid="kit-guide"]').getAttribute("href")`),
     sections: await evaluate(`[...document.querySelectorAll('section.kit-card [data-testid^="kit-section-"] > summary h3')].map((h) => h.innerText)`),
     sections_open_initially: await evaluate(sectionsOpen),
-    warnings: await text('[data-testid="kit-warnings"]'),
-    build_open: await evaluate(`Boolean(document.querySelector('[data-testid="kit-build"]'))`),
-    new_button: await evaluate(`(() => { const b = document.querySelector('[data-testid="kit-new"]'), r = b.getBoundingClientRect(), c = document.querySelector("section.kit-card").getBoundingClientRect(); return { text: b.innerText.trim(), right: Math.round(c.right - r.right), above: r.bottom <= c.top }; })()`),
+    checks: await text('[data-testid="kit-checks"]'),
+    warnings: await evaluate(`document.querySelector('[data-testid="kit-warnings"]')?.innerText || ""`),
+    build_visible: await evaluate(`document.querySelector('[data-testid="kit-build"]').checkVisibility()`),
+    new_section: await evaluate(`(() => { const d = document.querySelector('[data-testid="kit-new"]'), c = document.querySelector("section.kit-card");
+      return { summary: d.querySelector("summary h3").innerText, open: d.open, below: c.getBoundingClientRect().bottom <= d.getBoundingClientRect().top }; })()`),
     technical_visible_before: await evaluate(`document.querySelector('[data-testid="kit-verify"]').checkVisibility()`),
+    // One download control (split button) and the guide: no other kit download links on the card.
+    download_links: await evaluate(`[...document.querySelectorAll('section.kit-card .kit-hero a[download]')].map((a) => a.dataset.testid)`),
+    guide_links: await evaluate(`[...document.querySelectorAll('section.kit-card a')].filter((a) => a.href.includes("PRINT_AND_STACK_GUIDE")).length`),
+    main: await evaluate(`(() => { const a = document.querySelector('section.kit-card [data-testid="kit-download"]'); return { text: a.innerText.trim(), format: a.dataset.format, href: a.getAttribute("href") }; })()`),
+    menu_closed: await evaluate(`!document.querySelector('[data-testid="kit-download-options"]')`),
   };
   await shot("08_kit");
-  // Post-build actions: the zip and the guide are served; checksums in the Technical section.
-  results.kit_ui.zip_status = await evaluate(`fetch(document.querySelector('[data-testid="kit-download"]').href).then((r) => r.status + " " + r.headers.get("content-type"))`);
+  // The format menu: every format, each served; picking one downloads it and makes it the main action.
+  await clickSel('section.kit-card [data-testid="kit-download-menu"]');
+  results.kit_ui.options = await evaluate(`[...document.querySelectorAll('[data-testid="kit-download-options"] a')].map((a) => ({ format: a.dataset.format, text: a.innerText.replace(/\s+/g, " ").trim(), href: a.getAttribute("href") }))`);
+  await shot("08g_kit_download_menu");
+  // 3MF-first kit (Bambu printer): the 3MF downloads at once; STL + STEP and the complete kit need the layer
+  // STEP files, which are not made yet and not made by opening the menu.
+  results.kit_ui.prepare = results.kit_ui.options.filter((o) => o.href === "#").map((o) => o.format);
+  results.kit_ui.served = {};
+  for (const o of results.kit_ui.options.filter((x) => x.href !== "#")) {
+    results.kit_ui.served[o.format] = await evaluate(`fetch(${JSON.stringify(o.href)}).then((r) => r.status + " " + r.headers.get("content-type") + " " + (r.headers.get("content-disposition") || ""))`);
+  }
+  const kitUrls = `fetch("/api/projects/" + encodeURIComponent(decodeURIComponent(location.hash.split("/")[1]))).then((r) => r.json()).then((s) => s.kits[0])`;
+  results.kit_ui.before_step = await evaluate(`${kitUrls}.then(async (k) => ({ step: k.step.status, cad: (await fetch(k.cad_zip_url)).status, kit: (await fetch(k.zip_url)).status }))`);
+  results.kit_ui.cad_chip_before = await text('section.kit-card [data-testid="kit-cad"]');
+  await evaluate(`document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); true`);
+  results.kit_ui.closed_by_escape = await evaluate(`!document.querySelector('[data-testid="kit-download-options"]')`);
+  results.kit_ui.step_after_menu = await evaluate(`${kitUrls}.then((k) => k.step.status)`);  // opening the menu made nothing
+  // Picking the complete kit makes the layer STEP files (a job), then its download starts.
+  await send("Browser.setDownloadBehavior", { behavior: "deny" }, null);  // (no file is saved by the test)
+  await clickSel('section.kit-card [data-testid="kit-download-menu"]');
+  await clickSel('[data-testid="download-option-kit"]');
+  await waitFor(`!!document.querySelector('[data-testid="job-banner"]')`, "STEP job", 30000);
+  results.kit_ui.step_job = await text('[data-testid="job-banner"] strong');
+  await waitFor(`!document.querySelector('[data-testid="job-banner"]') && ${idle}`, "STEP made", 600000);
+  results.kit_ui.after_pick = await evaluate(`(() => { const a = document.querySelector('section.kit-card [data-testid="kit-download"]'); return { text: a.innerText.trim(), format: a.dataset.format, direct: a.getAttribute("href") !== "#" }; })()`);
+  results.kit_ui.after_step = await evaluate(`${kitUrls}.then(async (k) => ({ step: k.step.status, cad: (await fetch(k.cad_zip_url)).status + " " + (await fetch(k.cad_zip_url)).headers.get("content-disposition"), kit: (await fetch(k.zip_url)).status + " " + (await fetch(k.zip_url)).headers.get("content-type") }))`);
+  results.kit_ui.cad_chip_after = await text('section.kit-card [data-testid="kit-cad"]');
+  await clickSel('[data-action="tab"][data-tab="kit"]');
+  results.kit_ui.pick_remembered = await evaluate(`document.querySelector('section.kit-card [data-testid="kit-download"]').dataset.format`);
+  results.kit_ui.zip_status = results.kit_ui.after_step.kit;
   results.kit_ui.guide_status = await evaluate(`fetch(document.querySelector('[data-testid="kit-guide"]').href).then((r) => r.text()).then((t) => t.slice(0, 40))`);
-  await clickSel('section.kit-card [data-testid="kit-section-technical"] > summary');
+  // The printability chip opens Checks & reports.
+  await clickSel('section.kit-card [data-testid="kit-fdm"]');
+  results.kit_ui.checks_opened_by_chip = await evaluate(`document.querySelector('section.kit-card [data-testid="kit-section-checks"]').open`);
   await clickSel('[data-action="verify-kit"]');
   await waitFor(bodyHas("All files match checksums.sha256"), "kit checksums");
-  for (const key of ["files", "assembly", "validation"]) await clickSel(`section.kit-card [data-testid="kit-section-${key}"] > summary`);
+  for (const key of ["files", "views"]) await clickSel(`section.kit-card [data-testid="kit-section-${key}"] > summary`);
   results.kit_ui.sections_open_after = await evaluate(sectionsOpen);
   results.kit = {
     cad: await text('[data-testid="kit-cad"]'),
     fdm: await text('[data-testid="kit-fdm"]'),
     physical: await text('[data-testid="kit-physical"]'),
-    zip: await evaluate(`document.querySelector('[data-testid="kit-card"] a[download]')?.getAttribute("href")`),
+    zip: await evaluate(`${kitUrls}.then((k) => k.zip_url)`),
     geometry_card: await text('[data-testid="status-geometry"]'),
     bambu: await text('[data-testid="bambu-result"]'),
-    bambu_href: await evaluate(`document.querySelector('[data-testid="bambu-result"] a[download]')?.getAttribute("href") || null`),
+    bambu_href: (results.kit_ui.options.find((o) => o.format === "3mf") || {}).href || null,
     file_links: await evaluate(`document.querySelectorAll('[data-testid="kit-files"] a[download]').length`),
+    findings: await evaluate(`document.querySelectorAll('section.kit-card [data-testid="findings"] tbody tr').length`),
   };
   results.physical_at_end = await physicalText();
   await shot("08b_kit_expanded");
   // The expanded state survives a re-render (kept per kit section).
   await clickSel('[data-action="reload"], [data-action="tab"][data-tab="kit"]');
   results.kit_ui.sections_open_after_render = await evaluate(sectionsOpen);
-  for (const key of ["files", "assembly", "validation", "technical"]) await clickSel(`section.kit-card [data-testid="kit-section-${key}"] > summary`);
+  for (const key of ["files", "views", "checks"]) await clickSel(`section.kit-card [data-testid="kit-section-${key}"] > summary`);
 
   // Narrow (phone) width: no horizontal page scroll, actions stacked full width.
   await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await sleep(300);
   results.kit_mobile = {
     overflow: await evaluate(`document.documentElement.scrollWidth - window.innerWidth`),
-    download_width: await evaluate(`Math.round(document.querySelector('[data-testid="kit-download"]').getBoundingClientRect().width)`),
+    download_width: await evaluate(`Math.round(document.querySelector('section.kit-card [data-testid="kit-download-split"]').getBoundingClientRect().width)`),
     actions_width: await evaluate(`Math.round(document.querySelector('[data-testid="kit-actions"]').getBoundingClientRect().width)`),
   };
   await shot("08c_kit_mobile");
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
-  step("kit built", { cad: results.kit.cad.split("\n")[1], fdm: results.kit.fdm.split("\n")[1], title: results.kit_ui.title });
+  step("kit built", { cad: results.kit.cad, fdm: results.kit.fdm, title: results.kit_ui.title });
 
-  // A second kit: the first moves to "Earlier kits"; delete it there (cancel first, then confirm).
+  // A second kit (from the folded "Build a new print kit" below the kit): the first becomes a compact row under
+  // "Earlier kits"; delete it there (cancel first, then confirm).
   const firstKit = await evaluate(`document.querySelector('section.kit-card').dataset.kit`);
-  await clickSel('[data-testid="kit-new"]');
+  await clickSel('[data-testid="kit-new"] > summary');
   await shot("08i_kit_new_form_open");
-  results.kit_delete_form_opened = await evaluate(`Boolean(document.querySelector('[data-testid="kit-build"] [data-action="build-kit"]')) && document.querySelector('[data-testid="kit-new"]').getAttribute("aria-expanded") === "true"`);
-  await clickSel('[data-action="build-kit"]');
+  results.kit_delete_form_opened = await evaluate(`document.querySelector('[data-testid="kit-build"] [data-action="build-kit"]').checkVisibility() && document.querySelector('[data-testid="kit-new"]').open`);
+  results.printer_remembered = await evaluate(`document.querySelector("#kit-printer").value`);
+  await clickSel('[data-testid="kit-new"] [data-action="build-kit"]');
   await waitFor(`document.querySelector('section.kit-card')?.dataset.kit !== ${JSON.stringify(firstKit)} && ${idle}`, "second kit", 600000);
   const secondKit = await evaluate(`document.querySelector('section.kit-card').dataset.kit`);
+  const older = `.kit-older[data-kit="${firstKit}"]`;
   results.kit_delete = {
     first: firstKit, second: secondKit,
-    form_closed_after_build: await evaluate(`!document.querySelector('[data-testid="kit-build"]')`),
+    form_closed_after_build: await evaluate(`!document.querySelector('[data-testid="kit-build"]').checkVisibility()`),
     earlier_before: await evaluate(`[...document.querySelectorAll('.kit-older')].map((d) => d.dataset.kit)`),
+    row: await evaluate(`(() => { const r = document.querySelector(${JSON.stringify(older)}); return { text: r.querySelector(".kit-row").innerText.replace(/\\s+/g, " "),
+      zip: !!r.querySelector('.kit-row [data-testid="kit-download-split"]'), body: !!r.querySelector(".kit-row-body"), height: Math.round(r.getBoundingClientRect().height) }; })()`),
   };
-  const older = `.kit-older[data-kit="${firstKit}"]`;
-  await clickSel(`${older} > summary`);
+  await shot("08f_kit_earlier_rows");
+  await clickSel(`${older} [data-testid="kit-row-details"]`);
+  results.kit_delete.details_opened = await evaluate(`!!document.querySelector(${JSON.stringify(older)} + " .kit-row-body [data-testid=kit-section-files]")`);
   await clickSel(`${older} [data-testid="kit-delete"]`);
   results.kit_delete.confirm_text = await text(`${older} [data-testid="kit-confirm-delete"]`);
   await shot("08d_kit_delete_confirm");
@@ -343,13 +400,13 @@ try {
   step("kit deleted", { notice: results.kit_delete.notice.split("\n")[0] });
 
   // Delete the whole project from its screen (cancel first, then confirm): back to the project list.
-  const projectName = await text("h1");
+  const projectName = await evaluate(`decodeURIComponent(location.hash.split("/")[1])`);
   results.state_before_delete = await evaluate(`fetch("/api/projects/" + encodeURIComponent(${JSON.stringify(projectName)})).then((r) => r.json())`);
   await clickSel('[data-testid="project-delete"]');
   results.project_delete = { name: projectName, confirm_text: await text('[data-testid="project-confirm-delete"]') };
   await shot("09a_project_delete_confirm");
   await clickSel('[data-testid="project-delete-cancel"]');
-  results.project_delete.after_cancel = await evaluate(`!document.querySelector('[data-testid="project-confirm-delete"]') && document.querySelector("h1").textContent === ${JSON.stringify(projectName)}`);
+  results.project_delete.after_cancel = await evaluate(`!document.querySelector('[data-testid="project-confirm-delete"]') && document.querySelector('[data-testid="project-title"]').textContent === ${JSON.stringify(projectName)}`);
   await clickSel('[data-testid="project-delete"]');
   await clickSel('[data-testid="project-delete-confirm"]');
   await waitFor(`document.querySelector('[data-testid="project-notice"]')`, "project delete notice");

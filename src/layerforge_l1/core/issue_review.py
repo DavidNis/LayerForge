@@ -201,7 +201,27 @@ class FeatureMap:
                             "outline_clipped": bool(self.region_pixels[region] > local.sum())})
         regions.sort(key=lambda r: (not r["narrow"], r["width_mm"]))
         what = "opening" if role == "opening" else "material"
-        if not regions:
+        covered_width = None
+        if not regions and role == "material" and hidden.any():
+            # Hidden material: a layer keeps material under what the layers in front show (and the band /
+            # frame, solid on every sheet), so its shape follows that area of the image.  When that area is
+            # itself narrow here, the image made it narrow; otherwise the planner did (D-V3-068).
+            covered = (shown > k) | ~self.inside[win]
+            thick = int(local_thickness_px(covered, cap)[hidden].max())
+            covered_width = {"width_mm": round(thick * mm, 3), "width_at_least": thick >= 2 * cap - 1,
+                             "narrow": thick * mm < threshold}
+        if covered_width is not None and covered_width["narrow"]:
+            cause = "image"
+            text = (f"Hidden material under the layers in front: it follows what they show, and that part of the "
+                    f"image is only about {covered_width['width_mm']:.2f} mm wide here, below the {threshold:.2f} mm "
+                    "threshold. Nothing of it is visible.")
+        elif covered_width is not None:
+            cause = "planner"
+            text = (f"Hidden material under the layers in front: what they show is "
+                    f"{'at least ' if covered_width['width_at_least'] else 'about '}{covered_width['width_mm']:.2f} mm "
+                    f"wide here (threshold {threshold:.2f} mm), but this layer's material there is narrower; "
+                    f"it was made narrow by {self.by}.")
+        elif not regions:
             cause = "planner"
             text = (f"Nothing of the image shows through this {what} in the front view"
                     + (": it lies under the layers in front" if hidden.any() else "")
@@ -221,7 +241,8 @@ class FeatureMap:
         return {"role": role, "cause": cause, "cause_text": text, "threshold_mm": threshold, "regions": regions,
                 "revealed_outline_mm": mask_outline(_embed(revealed, win, grid), grid)[0] if revealed.any() else None,
                 "revealed_pixels": int(revealed.sum()), "hidden_pixels": int(hidden.sum()),
-                "covered_by": self._sheets_at(shown[hidden]), "footprint_pixels": int(foot.sum()),
+                "covered_by": self._sheets_at(shown[hidden]), "covered_width": covered_width,
+                "footprint_pixels": int(foot.sum()),
                 "width_precision_mm": round(mm, 3)}
 
 

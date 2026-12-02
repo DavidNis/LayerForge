@@ -1,0 +1,58 @@
+<h1>מילון מונחים ומקורות</h1>
+
+<h2>מילון מונחים</h2>
+<table class="t">
+<tr><th style="width:22%">מונח</th><th style="width:18%" class="l">באנגלית / בקוד</th><th>הגדרה</th></tr>
+<tr><td>לוח</td><td class="l">sheet / Sheet</td><td>שכבה פיזית שמודפסת בצבע אחד, עם מסכת חומר <code>retained</code> ומסכה נראית <code>visible</code></td></tr>
+<tr><td>ערימה</td><td class="l">SheetStack</td><td>הלוחות מאחור לפנים, על רשת משותפת</td></tr>
+<tr><td>פס היקפי</td><td class="l">perimeter <span class="m">P</span></td><td>מסגרת מלאה ברוחב <span class="m">32s</span> פיקסלים, משותפת לכל הלוחות</td></tr>
+<tr><td>מסגרת (צבע)</td><td class="l">frame_color</td><td>הריפוד מחוץ לאיור, או אזורים שקופים: חומר מלא בכל לוח שאף פעם לא נראה</td></tr>
+<tr><td>יעד</td><td class="l">target</td><td>האיור בפלטה מדויקת שהמתכנן משחזר</td></tr>
+<tr><td>אזור מקור</td><td class="l">source region</td><td>רכיב־4 של צבע אחד ביעד</td></tr>
+<tr><td>תא</td><td class="l">cell</td><td>חלק של אזור בתוך אריח של 3.9 מ״מ. העומק נקבע לכל תא</td></tr>
+<tr><td>חשיפה</td><td class="l">reveal <span class="m">X_k</span></td><td>התאים שהלוח <span class="m">k</span> מציג</td></tr>
+<tr><td>מכוסה</td><td class="l">covered <span class="m">\mathcal C_k</span></td><td>התאים שכבר נחשפו לפני לוח <span class="m">k</span>. מותר להשאיר מאחוריהם חומר נסתר</td></tr>
+<tr><td>חומר נסתר</td><td class="l">hidden material</td><td>חומר של לוח שלוחות קדמיים מסתירים, ומשמש לחיזוק</td></tr>
+<tr><td>תמיכה מבנית</td><td class="l">structural_support</td><td>ההנפחה של הליבה המעוגנת, בתוך השטח המכוסה</td></tr>
+<tr><td>ליבה / ליבה יתומה</td><td class="l">core / orphan core</td><td>השחיקה של החומר בגרעין הרוחב. ליבה יתומה היא רכיב־4 של הליבה שלא נוגע בהיקף, וזה כשל</td></tr>
+<tr><td>דקורטיבי דק</td><td class="l">thin decorative</td><td>רכיב נראה שאין בו ליבה. מקבל אזהרה ולא כשל</td></tr>
+<tr><td>בליטה</td><td class="l">nub</td><td>פיקסל נראה במרחק של עד 0.5 מ״מ (גאודזי) מהתמיכה</td></tr>
+<tr><td>סגור</td><td class="l">closure</td><td>חשיפות מקסימליות בסבב על כל הצבעים, עד נקודת שבת. מכריע אם יש פתרון</td></tr>
+<tr><td>קבוצת חסימה</td><td class="l">obstruction</td><td>התאים שה־closure לא הצליח לכסות</td></tr>
+<tr><td>תפר</td><td class="l">seam</td><td>גבול בין תאים של אותו אזור שנמצאים בעומקים שונים</td></tr>
+<tr><td>עידון מקומי</td><td class="l">local refinement</td><td>חיתוך מחדש של תאים חסומים באריחים קטנים יותר</td></tr>
+<tr><td>שחיקה / הנפחה / פתיחה</td><td class="l">erosion / dilation / opening</td><td><span class="m">\ominus</span>, <span class="m">\oplus</span>, ו־<span class="m">\circ</span> (פרק 3)</td></tr>
+<tr><td>קשירות 4 / 8</td><td class="l">4-/8-connectivity</td><td>שכנות דרך צלע, או דרך צלע או פינה</td></tr>
+<tr><td>מקטע ערבוב</td><td class="l">blend segment</td><td>הקטע ב־Lab בין שני צבעים בפלטה. פיקסל קרוב אליו נחשב אנטי־אליאסינג</td></tr>
+<tr><td>קוטר חסום</td><td class="l">inscribed diameter</td><td>הקוטר של הדיסק הגדול ביותר שנכנס בצורה (חיפוש בינארי)</td></tr>
+<tr><td>B-rep / STEP</td><td class="l">boundary representation</td><td>ייצוג מדויק של מוצק בעזרת פאות ושפות (OCCT)</td></tr>
+<tr><td>אטום</td><td class="l">watertight</td><td>רשת משולשים סגורה, שכל שפה בה משותפת לשתי פאות בדיוק</td></tr>
+<tr><td>יומן שאפשר להריץ מחדש</td><td class="l">replayable log</td><td>בסיס ורצף עריכות, עם hash לכל עריכה. ‏<code>verify</code> משחזר ביט אחר ביט</td></tr>
+</table>
+
+<h2>מקורות שנבדקו במאגר</h2>
+<table class="t small">
+<tr><th style="width:25%">סוג</th><th>קבצים</th></tr>
+<tr><td>מסמכי פרויקט</td><td class="l">AGENTS.md, PROJECT.md, ARCHITECTURE.md, REQUIREMENTS.md, DECISIONS.md (D-V3-001…039), STATUS.md, TASKS.md, MILESTONES.md, specs/LAYER_GEOMETRY_RULES.md, fixtures/l3_print_kit/PROVENANCE.md, tests/REMOVED_TESTS.md</td></tr>
+<tr><td>ליבה ואלגוריתמים</td><td class="l">reveal_planner.py, connectivity_repair.py, fullres_flatten.py, geometry.py, layer_optimization.py (OptimizationConfig), subtractive_poc.py (PocConfig), hidden_width_repair.py, experimental_global_planner.py, core/{planning, intake, propose, validation, model, cad, preview, printkit, bambu3mf, editing, review, artwork, resize, upscale, issues}.py</td></tr>
+<tr><td>אפליקציה</td><td class="l">app/server.py, app/jobs.py, app/workspace.py, app/launcher.py</td></tr>
+<tr><td>בדיקות</td><td class="l">tests/test_reveal_planner.py, tests/test_refinement_and_details.py, tests/test_l0_core.py, ועוד (ספירה ב־13.1)</td></tr>
+<tr><td>היסטוריה</td><td class="l">git log (17 קומיטים, 73d81a3 עד 2602867)</td></tr>
+<tr><td>מודולים שתוארו רק לפי ה־docstring</td><td class="l">width_aware_planner.py, contour_normalization.py, contour_consistency.py, local_contour_correction.py, tiny_region_cleanup.py, width_diagnostics.py, suitability.py, shadowbox_simplification.py, object_simplification_poc.py, flat_color_workflow.py, auto_pipeline.py, pipeline.py</td></tr>
+</table>
+
+<h2>מה לא ניתן היה לאמת</h2>
+<ul>
+<li><span class="tag unv">UNVERIFIED</span> מונוטוניות מלאה של <code>structural_support</code> ושל <code>unsupported_pixels</code>, אחרי התיקונים ההיוריסטיים.</li>
+<li><span class="tag unv">UNVERIFIED</span> האלגוריתם הפנימי של <code>cv2.connectedComponents</code> בגרסה המותקנת.</li>
+<li><span class="tag unv">UNVERIFIED</span> כל מספר שמקורו ב־STATUS או ב־DECISIONS ולא שוחזר כאן: הצב, ואן גוך, הדוב, התמנון והזוג. אלה נתונים שתועדו. לא הרצתי אותם מחדש, כי הקלטים לא בבעלות הפרויקט, ולא כולם קיימים במאגר.</li>
+<li><span class="tag unv">UNVERIFIED</span> הנימוק לחלופות שנשקלו, במקומות שבהם הרשומות לא מתעדות חלופות.</li>
+<li><span class="tag unv">UNVERIFIED</span> כל טענה על הדפסה פיזית.</li>
+</ul>
+
+<h2>שחזור המסמך</h2>
+<pre class="plain">cd docs/technical/engineering_he
+python compute_examples.py all      # examples.json + fig/*.png  (~2.5 min on this machine)
+python build.py                     # verifies every source reference, renders the PDF with Chrome
+python inspect_pdf.py render ../LayerForge_Engineering_Textbook_he.pdf 1 999 build/pages</pre>
+<p>לפני ההדפסה, <code>build.py</code> עובר על כל הפניה מסוג <span class="ltr">path:N</span> ובודק שהשורה N בקובץ מכילה את הסמל המצוטט. אם ההפניה לא נכונה, הבנייה נכשלת. כל קטעי הקוד במסמך מועתקים אוטומטית מהקבצים, לפי טווח השורות. ‏<code>find_overflow.py</code> בודק שאף רכיב לא חורג מרוחב העמוד.</p>

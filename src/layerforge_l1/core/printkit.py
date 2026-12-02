@@ -126,6 +126,54 @@ def _narrow_parts(region: Any, width: float) -> tuple[list[Any], int]:
     return residue, len(polygons(opened))
 
 
+# What a thin part of a sheet's material is, from how it joins the wide material around it (D-V3-068).
+THIN_SHAPES = {
+    "piece": "a thin piece joined to no wider material",
+    "connection": "a narrow connection between wider material",
+    "protrusion": "a thin protrusion",
+    "tip": "a short tip on wider material",
+}
+_CONTACT_EPS_MM = 1e-4
+
+
+def thin_material_parts(geometry: Any, band: Any, width: float) -> list[tuple[Any, str, float | None]]:
+    """Thin material of a sheet: ``(part, shape, reach_mm)`` for each part no disk of ``width`` reaches.
+
+    Measured on the whole sheet, the solid perimeter band included: the band is material, and cutting it
+    off first made an artificial edge, so material merely attached to the band (a shallow ramp of hidden
+    material along its inner edge) measured thin there (project_4 #42: 32 such findings in 7 projects,
+    none real).  Parts inside the band are not features (the band is far wider than any threshold).
+
+    ``shape`` (``THIN_SHAPES``) counts the separate places where the part joins the wide material (the
+    opening, which includes the band): none - a loose thin piece; two or more - a narrow connection;
+    one - a protrusion, or a ``tip`` when it sticks out no farther than ``width`` (``reach_mm``, the
+    farthest point from where it is attached).  A tip holds nothing up and is about as long as it is wide
+    at its base: the printer rounds it off at worst."""
+
+    from shapely.geometry import Point
+
+    from .cad import polygons
+
+    opened = geometry.buffer(-width / 2).buffer(width / 2)
+    out: list[tuple[Any, str, float | None]] = []
+    for part in polygons(geometry.difference(opened)):
+        if part.area < width * width / 2:  # corner rounding and staircase teeth (see ``_narrow_parts``)
+            continue
+        if part.difference(band).area <= 1e-9:
+            continue
+        touch = part.buffer(_CONTACT_EPS_MM).intersection(opened)
+        contacts = 0 if touch.is_empty else sum(1 for c in polygons(touch) if c.area > 1e-9)
+        if contacts == 0:
+            out.append((part, "piece", None))
+            continue
+        # From where it is attached, not from the nearest wide material (that may lie across a narrow gap).
+        reach = max(touch.distance(Point(c)) for ring in [part.exterior, *part.interiors] for c in ring.coords)
+        reach = round(float(reach), 3)
+        shape = "connection" if contacts >= 2 else "tip" if reach <= width else "protrusion"
+        out.append((part, shape, reach))
+    return out
+
+
 def _feature(sheet_id: str, name: str, kind: str, geometry: Any, width: float | None, severity: str,
              hidden_by_front: Any, note: str) -> dict[str, Any]:
     visible = geometry.difference(hidden_by_front).area if hidden_by_front is not None else geometry.area
@@ -190,12 +238,23 @@ def assess_printability(stack: SheetStack, process: PrintProcess,
                 found.append(_feature(sheet.id, name, "narrow_neck_in_opening", hole, None, "RISK", hidden_by,
                                       f"cutout has a neck narrower than {process.min_opening_mm} mm "
                                       f"(splits into {pieces} parts when it narrows)"))
-        residue, _ = _narrow_parts(geometry.difference(band), process.min_positive_feature_mm)
-        for part in residue:
-            width = inscribed_diameter_mm(part, process.min_positive_feature_mm)
-            found.append(_feature(sheet.id, name, "thin_material", part, width,
-                                  _severity(width, process.line_width_mm, process.min_positive_feature_mm),
-                                  hidden_by, f"material narrower than {process.min_positive_feature_mm} mm"))
+        w_min = process.min_positive_feature_mm
+        hidden_tips = 0
+        for part, shape, reach in thin_material_parts(geometry, band, w_min):
+            width = inscribed_diameter_mm(part, w_min)
+            if shape == "tip":
+                if hidden_by is not None and part.difference(hidden_by).area <= 1e-6:
+                    hidden_tips += 1  # holds nothing and cannot change the front view: not a finding
+                    continue
+                severity = "INFO"
+                note = (f"short tip on wider material (sticks out {reach:.2f} mm, narrower than {w_min} mm): "
+                        "it holds nothing up; its point may print rounded")
+            else:
+                severity = _severity(width, process.line_width_mm, w_min)
+                note = f"material narrower than {w_min} mm ({THIN_SHAPES[shape]})"
+            feature = _feature(sheet.id, name, "thin_material", part, width, severity, hidden_by, note)
+            feature.update(shape=shape, reach_mm=reach)
+            found.append(feature)
         height = sheet.stack_height_mm
         layers = (height - process.first_layer_height_mm) / process.layer_height_mm + 1
         quantized = abs(layers - round(layers)) < 1e-6
@@ -229,6 +288,7 @@ def assess_printability(stack: SheetStack, process: PrintProcess,
             "file": name,
             "geometry_source": "exact vector geometry" if sheet.geometry is not None else "traced retained mask",
             "openings": len(holes),
+            "hidden_short_tips_not_reported": hidden_tips,
             "fits_build_volume": fits and dz <= process.max_z_mm,
             "part_size_mm": [round(dx, 3), round(dy, 3), round(dz, 3)],
             "height_layers": round(layers, 3),
@@ -387,12 +447,13 @@ def _cad_verdict(validation: dict[str, Any], manifest: dict[str, Any], check: di
         problems += validation["failures"]
     if not check["pass"]:
         problems.append("reopened CAD failed revalidation")
+    step = manifest.get("step_exported", True)  # False: layer STEP made on request later (D-V3-064)
     for r in manifest["layers"]:
-        if not (r["step_valid"] and r["step_solids"] == 1):
+        if step and not (r["step_valid"] and r["step_solids"] == 1):
             problems.append(f"{r['layer']}: STEP is not one valid solid")
         if not (r["stl_watertight"] and r["stl_components"] == 1):
             problems.append(f"{r['layer']}: STL is not one watertight component")
-        for key in ("step_volume_vs_expected_pct", "volume_vs_area_x_thickness_pct"):
+        for key in (("step_volume_vs_expected_pct",) if step else ()) + ("volume_vs_area_x_thickness_pct",):
             if abs(r[key]) > VOLUME_TOLERANCE_PCT:
                 problems.append(f"{r['layer']}: {key} = {r[key]} %")
         if "rim" in r and abs(r["stl_height_mm"] - r["expected_height_mm"]) > 1e-3:
@@ -406,6 +467,7 @@ def _cad_verdict(validation: dict[str, Any], manifest: dict[str, Any], check: di
 
 def _assembly(stack: SheetStack, manifest: dict[str, Any], process: PrintProcess) -> list[dict[str, Any]]:
     rows = {r["layer"]: r for r in manifest["layers"]}
+    step = manifest.get("step_exported", True)
     out = []
     count = len(stack.sheets)
     for order, (sheet, name, z0) in enumerate(zip(stack.sheets, stack.export_names(), stack.assembly_z_mm())):
@@ -414,7 +476,7 @@ def _assembly(stack: SheetStack, manifest: dict[str, Any], process: PrintProcess
         out.append({
             "order_back_to_front": order,
             "order_front_to_back": count - 1 - order,
-            "file_step": f"cad/step/{name}.step",
+            "file_step": f"cad/step/{name}.step" if step else None,
             "file_stl": f"cad/stl/{name}.stl",
             "sheet_id": sheet.id,
             "color_hex": sheet.color,
@@ -440,7 +502,11 @@ def _guide(stack: SheetStack, kit: dict[str, Any]) -> str:
         "",
         "Generated by `layerforge_l1 stack-kit`. Status levels are separate:",
         "",
-        f"- CAD: **{kit['status']['cad']}** (proven by reopening every STEP/STL; see print_kit.json).",
+        (f"- CAD: **{kit['status']['cad']}** (proven by reopening every STEP/STL; see print_kit.json)."
+         if kit["status"].get("step", "IN_KIT") == "IN_KIT" else
+         f"- CAD: **{kit['status']['cad']}** for the STL files (proven by reopening every STL; see print_kit.json). "
+         "Layer STEP files are not in this kit: they are made on request from its saved layers and checked "
+         "the same way (Download -> STL + STEP or Complete print kit in the app)."),
         f"- FDM estimate: **{kit['status']['fdm_estimate']}** for process `{kit['printability']['process']['name']}` "
         f"({kit['printability']['process']['source']}). An estimate, not a slicer result.",
         "- Physical: **NOT_VERIFIED**. Only a real print and your review (L-G10) can change this.",
@@ -479,6 +545,11 @@ def _guide(stack: SheetStack, kit: dict[str, Any]) -> str:
                      + (f", width {f['width_mm']} mm" if f.get("width_mm") is not None else "")
                      + f": {f['note']}.")
     lines += ["", "Maps: `previews/printability/` (orange = RISK, red = UNSUPPORTED).", ""]
+    if kit.get("frame"):
+        from .display_frame import guide_section
+
+        report = json.loads((Path(kit["_output"]) / kit["frame"]["report"]).read_text(encoding="utf-8"))
+        lines += guide_section(report, "frame")
     bambu = kit.get("bambu_3mf")
     if bambu:
         lines += ["## Bambu Studio project (optional)", ""]
@@ -486,7 +557,11 @@ def _guide(stack: SheetStack, kit: dict[str, Any]) -> str:
             check = bambu["bambu_studio_check"]
             lines += [
                 f"`{bambu['file']}` for {bambu['printer']}: one plate per sheet, plate 1 = order 00 (back). Each sheet "
-                "lies flat as exported (back face on the bed), placed clear of the printer's keep-out zones.",
+                "lies flat as exported (back face on the bed), placed clear of the printer's keep-out zones."
+                + (" The display frame parts follow on their own plates, exactly as exported (the frame on its front face, the cap on its flange, "
+                   "no supports needed)." if (bambu.get("frame") or {}).get("included") else
+                   " The display frame is not in this project: " + "; ".join(bambu["frame"]["problems"])
+                   + ". Print `frame/stl` separately." if bambu.get("frame") else ""),
                 "",
                 f"- Validation: **{bambu['validation']['level']}**"
                 + (f" ({check['tool']}: loaded and sliced every plate)" if check["status"] == "PASS" else
@@ -496,7 +571,7 @@ def _guide(stack: SheetStack, kit: dict[str, Any]) -> str:
                 "- No AMS is assumed: every plate uses one filament. Without an AMS, load the spool shown for the plate "
                 "before printing it.",
                 "",
-                "| Plate | Sheet | Filament slot | Color |",
+                "| Plate | Part | Filament slot | Color |",
                 "|---|---|---|---|",
             ]
             lines += [f"| {p['plate']} | {p['plate_name']} | {p['filament_slot']} | {p['color_hex']} |"
@@ -508,11 +583,19 @@ def _guide(stack: SheetStack, kit: dict[str, Any]) -> str:
 
 
 def build_print_kit(source: Path, output: Path, process: PrintProcess | None = None,
-                    progress: Callable[..., None] | None = None, bambu_printer: str | None = None) -> dict[str, Any]:
+                    progress: Callable[..., None] | None = None, bambu_printer: str | None = None,
+                    project_name: str | None = None, frame: Any = None, step: bool = True) -> dict[str, Any]:
     """Validate, export, reopen and assess a saved stack; write the kit to ``output``.
 
     ``bambu_printer`` (a ``bambu3mf.BAMBU_PRINTERS`` preset) also writes the optional Bambu
-    Studio multi-plate project from the reopened STL files; the STEP/STL files are unchanged."""
+    Studio multi-plate project from the reopened STL files; the STEP/STL files are unchanged.
+    ``project_name`` names that .3mf file (default: the stack's name).
+    ``frame`` (``display_frame.FrameConfig`` or its settings dict) also writes the optional display
+    frame in ``frame/`` (D-V3-059), sized from this stack; settings that do not fit the stack are
+    refused before anything is written.  The sheets are exported exactly as without a frame.
+    ``step=False`` (3MF-first, D-V3-064) writes and checks the layer STL files only; the layer STEP files are
+    made on request later (``core.step_export``) from the saved ``stack/`` copy.  Every STL, artwork, front
+    view, frame and 3MF check is unchanged; ``status.step`` says whether the STEP files are in the kit."""
 
     from .cad import export_stack, revalidate_cad
     from .preview import generate_previews
@@ -528,10 +611,22 @@ def build_print_kit(source: Path, output: Path, process: PrintProcess | None = N
     validation = validate_stack(stack)
     if validation["status"] != "PASS":
         raise PrintKitError(f"stack is not valid and is not exported: {validation['failures']}")
+    frame_config = None
+    if frame is not None:
+        from .display_frame import FrameConfig, FrameError, plan_frame, stack_summary
+
+        try:
+            frame_config = frame if isinstance(frame, FrameConfig) else FrameConfig.from_dict(frame)
+            plan = plan_frame(stack_summary(stack), frame_config, process)
+        except FrameError as error:
+            raise PrintKitError(f"frame: {error}") from error
+        failed = [f"{r['id']} {r['value']} (limit {r['limit']})" for r in plan["checks"] if r["status"] == "FAIL"]
+        if failed:
+            raise PrintKitError("frame settings do not fit this stack: " + "; ".join(failed))
     if output.exists() and any(output.iterdir()):
         raise PrintKitError(f"{output} is not empty; choose a new kit directory")
     save_stack(stack, output / "stack")  # the exact reviewed stack the kit was built from
-    manifest = export_stack(stack, output / "cad", progress=progress)
+    manifest = export_stack(stack, output / "cad", progress=progress, step=step)
     check, stl_masks = revalidate_cad(stack, output / "cad", progress=progress)
     (output / "cad" / "cad_revalidation.json").write_text(json.dumps(check, indent=2) + "\n", encoding="utf-8")
     previews = generate_previews(stack, output / "previews", stl_masks, "reopened STL in cad/stl")
@@ -542,6 +637,13 @@ def build_print_kit(source: Path, output: Path, process: PrintProcess | None = N
     maps = printability_maps(stack, printability, output / "previews" / "printability")
     for feature in printability["features"]:
         feature.pop("_geometry", None)
+    frame_report = None
+    if frame_config is not None:
+        from .display_frame import export_frame, stack_summary
+
+        frame_report = export_frame(stack_summary(stack), frame_config, output / "frame", process,
+                                    sheet_stl_dir=output / "cad" / "stl", sheet_stl_ref="../cad/stl/",
+                                    progress=progress)
     kit = {
         "schema": KIT_SCHEMA,
         "schema_version": KIT_SCHEMA_VERSION,
@@ -553,6 +655,8 @@ def build_print_kit(source: Path, output: Path, process: PrintProcess | None = N
         if stack.review else None,
         "status": {
             "cad": "CAD_VALID" if cad_ok else "CAD_INVALID",
+            # Which files "cad" covers: IN_KIT = layer STEP and STL; ON_REQUEST = layer STL only (STEP made later).
+            "step": "IN_KIT" if step else "ON_REQUEST",
             "fdm_estimate": printability["status"],
             "physical": "NOT_VERIFIED",
         },
@@ -568,8 +672,18 @@ def build_print_kit(source: Path, output: Path, process: PrintProcess | None = N
         "previews": {"files": previews["files"] + ["assembled_side.png", "exploded_labelled.png"]
                      + [f"printability/{m}" for m in maps], "side_section": side},
         "not_included": {"3mf": "not produced: per-sheet STEP/STL plus this manifest carry order and color; "
-                                "a 3MF would need slicer verification that is not available here"},
+                                "a 3MF would need slicer verification that is not available here",
+                         **({} if step else {"layer_step": "layer STEP files are made on request from stack/ and "
+                                                           "checked like the kit's own (kept beside the kit)"})},
     }
+    if frame_report is not None:
+        kit["frame"] = {
+            "status": frame_report["status"], "problems": frame_report["problems"], "physical": "NOT_VERIFIED",
+            "report": "frame/frame_report.json", "frame_mm": frame_report["frame_mm"],
+            "cavity_depth_mm": frame_report["cavity_mm"]["depth"], "config": frame_report["config"],
+            "files": [{k: row[k] for k in ("part", "file_step", "file_stl", "print_size_mm")} for row in frame_report["parts"]],
+            "section": f"frame/{frame_report['section']['file']}",
+        }
     for row in kit["assembly_back_to_front"]:
         entry = kit["filament_by_color"].setdefault(row["color_hex"], {"sheets": [], "estimated_g": 0.0})
         entry["sheets"].append(Path(row["file_stl"]).stem)
@@ -580,13 +694,18 @@ def build_print_kit(source: Path, output: Path, process: PrintProcess | None = N
 
         if progress:
             progress("BAMBU_3MF_STARTED", printer=bambu_printer)
-        kit["bambu_3mf"] = write_bambu_project(output, bambu_printer)
+        kit["bambu_3mf"] = write_bambu_project(output, bambu_printer, project_name=project_name)
         if kit["bambu_3mf"]["status"] == "WRITTEN":
             kit["not_included"].pop("3mf")
+            framed = kit["bambu_3mf"].get("frame") or {}
+            if frame_report is not None and not framed.get("included"):
+                kit["not_included"]["frame_in_3mf"] = ("the display frame is not in the Bambu Studio project ("
+                                                       + "; ".join(framed.get("problems") or ["not planned"])
+                                                       + "); print frame/stl separately")
         else:
             kit["not_included"]["3mf"] = "Bambu Studio project not written: " + "; ".join(kit["bambu_3mf"]["problems"])
         (output / "print_kit.json").write_text(json.dumps(kit, indent=2) + "\n", encoding="utf-8")
-    (output / "PRINT_AND_STACK_GUIDE.md").write_text(_guide(stack, kit), encoding="utf-8")
+    (output / "PRINT_AND_STACK_GUIDE.md").write_text(_guide(stack, {**kit, "_output": str(output)}), encoding="utf-8")
     write_checksums(output)
     return kit
 

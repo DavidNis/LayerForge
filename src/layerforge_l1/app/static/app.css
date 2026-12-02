@@ -80,7 +80,8 @@ code, .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; f
   padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
   position: sticky; top: 0; z-index: 10;
 }
-.brand { font-weight: 700; font-size: 16px; color: var(--text); text-decoration: none; }
+.brand { font-weight: 700; font-size: 16px; color: var(--text); text-decoration: none; display: inline-flex; align-items: center; }
+.brand-mark { width: 24px; height: 24px; margin-right: 8px; }
 .brand .muted { font-weight: 400; margin-left: 4px; }
 .project-nav { display: flex; gap: 8px; align-items: center; }
 .footer { text-align: center; padding: 12px 16px 20px; font-size: 12px; }
@@ -292,7 +293,7 @@ details > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; mar
 .button.large { padding: 10px 18px; min-height: 44px; font-size: 15px; }
 button.danger-fill { background: var(--bad); border-color: var(--bad); color: var(--panel); font-weight: 600; }
 section.kit-card { padding: 0; overflow: hidden; }
-.kit-body > .kit-warnings, .kit-body > .kit-status, .kit-body > .kit-sections, .kit-body > .kit-footer { margin: 16px 20px 0; }
+.kit-body > .kit-warnings, .kit-body > .kit-checks, .kit-body > .kit-sections, .kit-body > .kit-footer { margin: 16px 20px 0; }
 .kit-body > .kit-footer { margin-bottom: 16px; }
 .kit-hero {
   display: flex; justify-content: space-between; align-items: center; gap: 16px 24px; flex-wrap: wrap;
@@ -324,18 +325,26 @@ section.kit-card { padding: 0; overflow: hidden; }
 .kit-confirm p { margin: 0 0 6px; }
 .kit-earlier { margin-top: 20px; }
 .kit-earlier > h3 { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-.kit-earlier .panel + .panel { margin-top: 10px; }
-.kit-older > summary h3 { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13.5px; }
-.kit-older > .section-body { padding-left: 0; }
-.kit-older > .section-body { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.kit-toolbar { display: flex; justify-content: flex-end; margin-bottom: 12px; }
-.kit-toolbar + .panel.kit-build { margin-bottom: 16px; }
-.panel.kit-card + .panel { margin-top: 16px; }
+.kit-checks { display: flex; }
+.kit-checks .ready-chip .muted { font-weight: 400; }
+.kit-rows { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+.kit-row-wrap + .kit-row-wrap { border-top: 1px solid var(--line); }
+.kit-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 12px; }
+.kit-row-actions { margin-left: auto; display: flex; gap: 6px; align-items: center; }
+.kit-row-body { border-top: 1px dashed var(--line); padding-bottom: 12px; }
+.kit-row-body > .kit-warnings, .kit-row-body > .kit-checks, .kit-row-body > .kit-sections, .kit-row-body > .kit-footer { margin: 12px 12px 0; }
+.kit-build-panel { margin-bottom: 16px; }
+.printer-row { align-items: flex-end; gap: 10px 20px; }
+.printer-row .field select { min-width: 260px; }
+.printer-row > .check { padding-bottom: 8px; }
+[data-testid="process-form"] input:disabled { background: var(--panel-2); color: var(--muted); }
+.panel.kit-card + .panel, .panel.kit-card + details.panel { margin-top: 16px; }
 @media (max-width: 640px) {
   .kit-hero { padding: 14px; }
   .kit-actions, .kit-actions > * { width: 100%; }
   .kit-actions > * { justify-content: center; }
-  .kit-body > .kit-warnings, .kit-body > .kit-status, .kit-body > .kit-sections, .kit-body > .kit-footer { margin-left: 12px; margin-right: 12px; }
+  .kit-body > .kit-warnings, .kit-body > .kit-checks, .kit-body > .kit-sections, .kit-body > .kit-footer { margin-left: 12px; margin-right: 12px; }
+  .kit-row-actions { margin-left: 0; }
   .kit-section > summary span.small { margin-left: 20px; text-align: left; }
   .kit-footer > button { width: 100%; justify-content: center; }
 }
@@ -630,3 +639,84 @@ button.save:disabled { border-color: var(--line); color: var(--muted); }
 /* Status cards: wrap their note instead of cutting it off when the strip gets narrow */
 @media (max-width: 1180px) { .status-card .note { white-space: normal; overflow: visible; text-overflow: clip; } }
 @media (max-width: 760px) { .status-strip { grid-template-columns: 1fr; } }
+
+/* display frame (D-V3-059) */
+.frame-option .row { flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; }
+.field.inline { display: inline-flex; flex-direction: column; gap: 2px; }
+.field.inline input[type="text"] { min-width: 14em; }
+.bad-text { color: var(--bad, #b42318); }
+.frame-plan p { margin: 0; }
+.frame-plan ul { margin: 4px 0 0; padding-left: 18px; }
+.frame-viewer { border: 1px solid var(--line, #d8dee4); border-radius: 8px; overflow: hidden; background: #f5f7fa; }
+.fv-canvas { display: block; width: 100%; height: 440px; cursor: grab; touch-action: none; }
+.fv-canvas:active { cursor: grabbing; }
+.fv-controls { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--line, #d8dee4); background: #fff; }
+.fv-controls input[type="range"] { vertical-align: middle; width: 160px; }
+.frame-section-img { max-width: 100%; max-height: 520px; }
+.est-line .row { align-items: center; }
+.est-actions { margin-left: auto; display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+/* Plan: planning and recovery options as one compact list (UX stage 3, decision D). */
+.panel.more-options { padding: 4px 0; }
+.more-options > .group-label { margin: 10px 16px 6px; }
+.more-options > .panel { border: 0; border-top: 1px solid var(--line); border-radius: 0; box-shadow: none; margin: 0; background: transparent; padding: 10px 16px; }
+.more-options > .panel + .panel { margin-top: 0; }
+/* Import: name and sheet size side by side (UX stage 4). */
+.import-main { grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+/* Export: split download button (main part = selected format; arrow = format menu). */
+.split-btn { position: relative; display: inline-flex; }
+.split-btn > .split-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split-btn > .split-toggle { border-top-left-radius: 0; border-bottom-left-radius: 0; margin-left: -1px; padding-left: 10px; padding-right: 10px; }
+.split-btn > .split-toggle.primary { border-left: 1px solid rgba(255, 255, 255, .35); }
+.split-menu { position: absolute; top: calc(100% + 4px); right: 0; z-index: 20; min-width: 280px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 8px; box-shadow: var(--shadow); padding: 4px; display: flex; flex-direction: column; }
+.split-menu > a { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 6px; color: var(--text); text-decoration: none; }
+.split-menu > a:hover, .split-menu > a:focus { background: var(--panel-2); }
+.split-menu > a.chosen { font-weight: 600; }
+@media (max-width: 640px) {
+  .kit-actions > .split-btn { display: flex; }
+  .kit-actions > .split-btn > .split-main { flex: 1; justify-content: center; }
+  .split-menu { left: 0; right: 0; min-width: 0; }
+}
+/* Project header: inline rename. */
+.project-title { display: flex; align-items: center; gap: 6px; }
+.project-title .icon-btn { opacity: .6; }
+.project-title:hover .icon-btn, .project-title .icon-btn:focus-visible { opacity: 1; }
+.project-rename { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 2px 0 4px; }
+.project-rename input { font-size: 20px; font-weight: 600; padding: 4px 8px; min-width: min(420px, 70vw); }
+/* Import of an open project: one compact, centered form (image row, sheet, folded settings, actions). */
+.reimport-wrap { max-width: 720px; margin: 0 auto; }
+.reimport { padding: 18px 20px; }
+.reimport-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.reimport-head h2 { margin: 0; }
+.import-group { padding: 14px 0; border-bottom: 1px solid var(--line); }
+.import-group > h4 { margin: 0 0 8px; }
+.import-image { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px dashed var(--line);
+  border-radius: var(--radius); background: var(--panel-2); transition: border-color .15s; }
+.import-image.drag { border-color: var(--accent); border-style: solid; }
+.import-image.replaced { border-style: solid; border-color: var(--accent); }
+.import-thumb { width: 72px; height: 72px; object-fit: contain; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); flex: none; }
+.import-thumb.old { width: 44px; height: 44px; opacity: .55; }
+.import-arrow { color: var(--muted); flex: none; }
+.import-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.import-meta strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.import-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.import-size { align-items: flex-end; gap: 12px; }
+.import-size input[type="number"] { width: 110px; }
+.import-band-line { margin: 8px 0 0; display: flex; align-items: center; gap: 6px; }
+.reimport > details.section { margin: 0; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.reimport > .banner { margin: 12px 0 0; }
+.reimport-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-top: 14px; }
+.reimport-note { margin: 8px 0 0; text-align: right; }
+[data-testid="import-advanced"] .form-grid { grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); }
+[data-testid="import-advanced"] label.field > span { display: flex; align-items: center; gap: 4px; white-space: nowrap; }
+@media (max-width: 560px) {
+  .reimport { padding: 14px; }
+  .import-image { flex-wrap: wrap; }
+  .import-actions { width: 100%; justify-content: flex-start; }
+  .reimport-actions > .row { width: 100%; justify-content: flex-end; }
+}
+
+/* Artwork editor: resize the selected region (Move tool). */
+.art-scale-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--line); }
+.art-scale-field { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.art-scale-field input[type="number"] { width: 72px; }

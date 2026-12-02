@@ -1,0 +1,141 @@
+<h1>יסודות מתמטיים</h1>
+<p>הפרק מציג את הכלים המתמטיים שכל שאר המסמך משתמש בהם. לכל כלי יש כאן חמישה חלקים: הבעיה שהוא פותר, ההגדרה, הסבר למה הוא עובד, דוגמה מספרית שחושבה מהקוד, והמקום שבו הוא מופיע במאגר. כל הדוגמאות המספריות חושבו ב־<code>compute_examples.py toy</code>.</p>
+
+<h2>תמונה, מסכה ופעולות קבוצה</h2>
+<p>נסמן את קבוצת הפיקסלים של הרשת ב־<span class="m">\Omega=\{0,\dots,N-1\}^2</span>, כש־<span class="m">(r,c)</span> הם שורה ועמודה. האיור המעובד הוא פונקציה <span class="m">T:\Omega\to P</span>, כאשר <span class="m">P</span> היא פלטה סופית של צבעי RGB מדויקים. <code>exact_index</code> הופכת את <span class="m">T</span> לתוויות שלמות <span class="m">L:\Omega\to\{0,\dots,K-1\}</span> בלי לאבד מידע (<span class="ref" data-sym="def exact_index">src/layerforge_l1/experimental_global_planner.py:73</span>). מסכה היא תת־קבוצה <span class="m">A\subseteq\Omega</span>, ובקוד היא מערך בוליאני. פעולות הקבוצות מתורגמות ישירות לאופרטורים של numpy:</p>
+<table class="t">
+<tr><th>מתמטיקה</th><th class="l">numpy</th><th>שימוש לדוגמה</th></tr>
+<tr><td><span class="m">A\cup B</span></td><td class="l">a | b</td><td>חומר הלוח = תמיכה ∪ נראה (<code>sheet_mask</code>)</td></tr>
+<tr><td><span class="m">A\cap B</span></td><td class="l">a &amp; b</td><td>הנפחה של הליבה, מוגבלת לחומר הקיים</td></tr>
+<tr><td><span class="m">A\setminus B</span></td><td class="l">a &amp; ~b</td><td>פיקסלים נראים שאינם בטווח ההגעה = לא נתמכים</td></tr>
+<tr><td><span class="m">|A|</span></td><td class="l">a.sum()</td><td>שטח: <span class="m">|A|\cdot h^2</span> מ״מ², כאשר <span class="m">h</span> הוא מ״מ לפיקסל</td></tr>
+</table>
+
+<h2>מערכות קואורדינטות ומעבר לפיקסלים</h2>
+<p>יש שלוש מערכות, וטעות במעבר ביניהן היא מקור קלאסי לבאגים:</p>
+<ol>
+<li><b>פיקסלי איור</b> <span class="m">(r,c)\in\{0..512s-1\}^2</span>: היעד של המתכנן.</li>
+<li><b>פיקסלי הרשת החיצונית</b> <span class="m">(R,C)=(r+p,\ c+p)</span>, כאשר <span class="m">p=32s</span> הוא עובי הפס ההיקפי. כשקלט האיור קטן מהרשת, <code>embed</code> מגדילה אותו בשכפול פיקסלים (nearest) פי <span class="m">512s/\text{side}</span> ומציבה אותו בתוך הפס (<span class="ref" data-sym="def embed">src/layerforge_l1/reveal_planner.py:162</span>).</li>
+<li><b>מילימטרים של הלוח</b> <span class="m">(x,y)</span>: ציר x ימינה, ציר y <b>למעלה</b>, וראשית בפינה השמאלית התחתונה. ההמרה של מרכז פיקסל היא:</li>
+</ol>
+<div class="mb">x=(C+\tfrac12)\,h,\qquad y=(N-R-\tfrac12)\,h,\qquad h=\frac{L_{\text{outer}}}{N}</div>
+<p>זו בדיוק הפונקציה <code>to_mm</code> ב־<span class="ref" data-sym="to_mm = lambda c:">src/layerforge_l1/core/cad.py:51</span>. בכיוון ההפוך, <code>_to_subpixels</code> ממירה מ״מ לרשת שמוגדלת פי 4, בנקודה קבועה של 1/16 תת־פיקסל (<span class="ref" data-sym="def _to_subpixels">src/layerforge_l1/core/cad.py:107</span>).</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>דוגמה מספרית.</b> ברשת של המפרשית (<span class="m">N=576</span>, <span class="m">h=0.390625</span>), הפיקסל <span class="m">(R,C)=(0,0)</span> הוא הריבוע <span class="m">[0,0.3906]\times[224.61,225]</span>. מרכזו ב־<span class="m">(0.195,\ 224.805)</span>. הפיקסל העליון־שמאלי בתמונה נמצא אפוא ליד <span class="m">y=225</span>, כלומר הציר הפוך. בפרק 11 נראה חריץ של פיקסל אחד, 0.39 מ״מ, שה־FDM מודד כ־<span class="m">0.388</span> מ״מ. ההפרש של 0.002 מ״מ נובע מדיוק החיפוש הבינארי (סעיף 3.9), לא מהמעבר בין המערכות.</div>
+
+<h2>קשירות: גרף הפיקסלים, 4 מול 8</h2>
+<p>שני פיקסלים שכנים־4 אם הם חולקים צלע, ושכנים־8 אם הם חולקים צלע או פינה. מסכה <span class="m">A</span> מגדירה גרף <span class="m">G_4(A)</span> שקדקודיו הם הפיקסלים ב־<span class="m">A</span> וקשתותיו הן זוגות שכנים־4. <b>רכיב קשיר</b> הוא רכיב קשיר של הגרף הזה. תיוג רכיבים נעשה ב־<code>cv2.connectedComponents</code> או ב־<code>scipy.ndimage.label</code>. שניהם ממומשים כאלגוריתם שני־מעברים עם union-find (<span class="tag unv">UNVERIFIED</span>: הווריאנט הפנימי של OpenCV תלוי בגרסה) ורצים בזמן <span class="m">O(|\Omega|)</span>.</p>
+<div class="bitsrow"><div><div class="bits" data-src="toy.diag"></div>שני בלוקים שנוגעים רק בפינה</div></div>
+<p><span class="tag obs">OBSERVED</span> בדוגמה למעלה, קשירות 4 מוצאת <b>2</b> רכיבים וקשירות 8 מוצאת <b>1</b>.</p>
+<h3>למה מגע אלכסוני אינו חיבור פיזי</h3>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> שני ריבועים שנוגעים רק בפינה חולקים <b>נקודה</b>, ושטח המגע שלהם אפס. בגאומטריה רציפה האיחוד שלהם אינו פוליגון אחד. <span class="tag obs">OBSERVED</span> ב־Shapely, <code>box(0,0,1,1).union(box(1,1,2,2))</code> מחזיר <code>MultiPolygon</code> עם 2 חלקים. ב־CAD זה אומר שני מוצקים נפרדים, או מוצק "פרפר" שאינו manifold. בהדפסה, צומת ברוחב אפס פשוט נשבר. לכן כל ולידטור במערכת משתמש בקשירות 4: <code>audit_edge_connectivity</code> (<span class="ref" data-sym="binary, connectivity=4">src/layerforge_l1/connectivity_repair.py:87</span>), ליבות במבחן הרוחב, ואזורי המקור במתכנן (<code>ndimage.label</code> עם מבנה ברירת המחדל, שהוא צלב).</div>
+<h3>הדואליות (4,8) וקווים שמחלקים אזור</h3>
+<p>יש משפט קלאסי בטופולוגיה דיגיטלית: עקומה פשוטה שקשירה ב־8 מפרידה את הרקע כשהרקע נבדק בקשירות 4. נאמר זאת אחרת: כדי להפריד אזור לשני חצאים לפי 4, מספיק קו "דק" שקשיר רק באלכסון. אבל אז <b>הקו עצמו</b> אינו רכיב אחד בקשירות 4. עורך האיור נתקל בזה בדיוק כשמציירים בו קו (פרק 9).</p>
+<div class="bitsrow">
+<div><div class="bits" data-src="toy.strokes.r050"></div>רדיוס 0.5 px: הקו הוא <span class="m">6</span> רכיבי־4</div>
+<div><div class="bits" data-src="toy.strokes.r0707"></div>רדיוס <span class="m">\sqrt2/2</span>: הקו הוא <span class="m">1</span> רכיב־4</div>
+</div>
+<p><span class="tag obs">OBSERVED</span> קו מ־<span class="m">(0,0)</span> עד <span class="m">(11,7)</span> צויר ב־<code>stroke_mask</code>. ברדיוס 0.5 פיקסל הוא מתפרק ל־6 רכיבי־4. ברדיוס 0.7072 פיקסל הוא רכיב אחד. בשני המקרים הרקע מתחלק ל־2 צדדים, כפי שהדואליות צופה. <span class="tag derived">ANALYSIS</span> למה <span class="m">\sqrt2/2</span>? בין שני פיקסלים שכנים באלכסון, מרכז הצלע המשותפת לפיקסל השלישי נמצא במרחק <span class="m">\sqrt2/2\approx0.7071</span> מהישר שמחבר אותם. רדיוס כזה מכניס לקו את הפיקסל שסוגר כל "מדרגה" אלכסונית. 0.7072 הוא <span class="m">\sqrt2/2</span> עם מרווח קטן נגד שגיאות עיגול (<span class="ref" data-sym="MIN_STROKE_RADIUS_PX = 0.7072">src/layerforge_l1/core/artwork.py:52</span>).</p>
+
+<h2>מורפולוגיה מתמטית</h2>
+<p><b>הבעיה:</b> צריך לבדוק אם חומר "רחב מספיק", בלי למדוד רוחב בכל נקודה. <b>הכלי</b> הוא שחיקה (erosion) והנפחה (dilation) עם אלמנט מבני <span class="m">K</span> (גרעין), שהוא קבוצה של היסטים סביב הראשית.</p>
+<div class="mb">A\ominus K=\{x:\ x+K\subseteq A\},\qquad A\oplus K=\{x+k:\ x\in A,\ k\in K\}=\bigcup_{k\in K}(A+k)</div>
+<p>שחיקה משאירה רק נקודות שבהן כל הגרעין <b>נכנס כולו</b> בתוך החומר. הנפחה "מורחת" כל נקודה בצורת הגרעין. <b>פתיחה</b> (opening) היא <span class="m">A\circ K=(A\ominus K)\oplus K</span>: האיחוד של כל ההזזות של <span class="m">K</span> שנכנסות כולן ב־<span class="m">A</span>. אם <span class="m">K</span> הוא דיסק בקוטר <span class="m">w</span>, הפתיחה משאירה בדיוק את החלקים שדיסק כזה יכול "לבקר" בהם. מה שנעלם הוא החלקים הצרים מ־<span class="m">w</span>.</p>
+<h3>התכונות שהמערכת נשענת עליהן</h3>
+<table class="t">
+<tr><th>תכונה</th><th>נוסחה</th><th>איפה היא חשובה</th></tr>
+<tr><td>מונוטוניות (increasing)</td><td><span class="m">A\subseteq B\Rightarrow A\ominus K\subseteq B\ominus K,\ A\oplus K\subseteq B\oplus K</span></td><td>התכונה המרכזית של המתכנן (פרק 5): כיסוי גדול יותר נותן תמיכה גדולה יותר</td></tr>
+<tr><td>אנטי־אקסטנסיביות</td><td><span class="m">A\circ K\subseteq A</span>, ו־<span class="m">A\ominus K\subseteq A</span> כש־<span class="m">0\in K</span></td><td>התמיכה אף פעם לא מוסיפה חומר מחוץ לשטח המכוסה</td></tr>
+<tr><td>אידמפוטנטיות</td><td><span class="m">(A\circ K)\circ K=A\circ K</span></td><td>פתיחה חוזרת לא משנה. זה מה שהופך את "החלק שנשאר" למוגדר היטב</td></tr>
+</table>
+<h3>הגרעין האליפטי של OpenCV</h3>
+<p><code>cv2.getStructuringElement(MORPH_ELLIPSE,(k,k))</code> מחזיר צורה בדידה שאינה דיסק מושלם:</p>
+<div class="bitsrow">
+<div><div class="bits" data-src="toy.kernels.3"></div><span class="m">k=3</span> (צלב)</div>
+<div><div class="bits" data-src="toy.kernels.5"></div><span class="m">k=5</span></div>
+<div><div class="bits" data-src="toy.kernels.7"></div><span class="m">k=7</span></div>
+</div>
+<p>השורה הרחבה ביותר בגרעין היא באורך <span class="m">k</span> פיקסלים. לכן פס אנכי ברוחב <span class="m">w</span> פיקסלים שורד שחיקה רק אם <span class="m">w\ge k</span>. זה ההסבר לטבלה בסעיף 3.5.</p>
+
+<h3>דוגמה: ליבה מעוגנת, ליבה יתומה ותמיכה משוחזרת</h3>
+<p>על לוח זעיר של <span class="m">24\times24</span>, עם פס היקפי של 4 פיקסלים וגרעין <span class="m">k=5</span>, הרצתי את אותן שלוש פעולות שמבחן הרוחב מריץ. הלוח כולל שני "לשוניים" ברוחב 5 שמחוברים לפס, ו"גוש" שתלוי באחת מהן דרך צוואר ברוחב 2.</p>
+<div class="bitsrow tiny">
+<div><div class="bits" data-src="toy.erosion_sheet"></div>(א) חומר <span class="m">M</span></div>
+<div><div class="bits" data-src="toy.erosion_core"></div>(ב) <span class="m">M\ominus K</span>: צהוב = מעוגן, אדום = יתום</div>
+<div><div class="bits" data-src="toy.erosion_restored"></div>(ג) צהוב = <span class="m">(\text{anch}\oplus K)\cap M</span>, אדום = לא נתמך</div>
+</div>
+<p><span class="tag obs">OBSERVED</span> החומר הוא 428 פיקסלים. אחרי שחיקה נשארת ליבה של 212, מתוכם 205 מעוגנים ו־7 יתומים: הליבה של הגוש, שהצוואר הצר ניתק. ההנפחה של הליבה המעוגנת משחזרת 377 פיקסלים, ו־51 פיקסלים "אבדו". אלה הצוואר והגוש. כך בדיוק פועל <code>audit_connection_width</code>: <b>ליבה יתומה</b> היא כשל מבני. חומר דק שאין בו ליבה בכלל, כמו קצה של קו, מסווג כ"דקורטיבי דק" ומקבל רק אזהרה.</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>הערה על גבול התמונה.</b> ב־OpenCV, ערך ברירת המחדל מחוץ לתמונה בשחיקה הוא המקסימום, כלומר הרקע שמחוץ לתמונה נחשב "חומר". זו הסיבה שהפס ההיקפי בתמונה (ב) שורד גם בשורות החיצוניות. ברשתות האמיתיות הפס ברוחב <span class="m">32s</span> פיקסלים, הרבה יותר מרדיוס הגרעין, כך שהתופעה לא משפיעה על התוצאה.</div>
+
+<h2>מרוחב במ״מ לגרעין בפיקסלים</h2>
+<p><b>הבעיה:</b> הדרישה היא רוחב 1.2 מ״מ, אבל הגרעין חייב להיות מספר שלם ואי־זוגי של פיקסלים, כדי שיהיה לו פיקסל מרכזי. <code>_width_parameters</code> מבצעת את ההמרה (<span class="ref" data-sym="def _width_parameters">src/layerforge_l1/connectivity_repair.py:114</span>):</p>
+<pre class="code" data-file="src/layerforge_l1/connectivity_repair.py" data-lines="117-130"></pre>
+<div class="mb">w_{\text{mm}}=0.8+0.2+0.2=1.2,\qquad k=\mathrm{odd}\!\left(\left\lceil \tfrac{w_{\text{mm}}}{h}\right\rceil\right),\qquad \mathrm{odd}(n)=n+(1-n\bmod 2)</div>
+<p>הערך 1.2 מורכב משלושה רכיבים ב־<code>OptimizationConfig</code>: רוחב נומינלי 0.8, מרווח וקטוריזציה 0.2, ומרווח המרה ל־CAD 0.2 (<span class="ref" data-sym="nominal_connection_width_mm: float = 0.8">src/layerforge_l1/layer_optimization.py:45</span>). <span class="tag obs">OBSERVED</span> אלה הערכים על הרשתות שבשימוש:</p>
+<table class="t">
+<tr><th>לוח, קנה מידה</th><th>רשת</th><th>מ״מ/px</th><th><span class="m">1.2/h</span></th><th>ceil</th><th><span class="m">k</span></th><th>רוחב אפקטיבי <span class="m">k\,h</span></th></tr>
+<tr><td>225 מ״מ, s=1</td><td>576</td><td>0.3906</td><td>3.072</td><td>4</td><td><b>5</b></td><td><b>1.953 מ״מ</b></td></tr>
+<tr><td>225 מ״מ, s=2</td><td>1152</td><td>0.1953</td><td>6.144</td><td>7</td><td>7</td><td>1.367 מ״מ</td></tr>
+<tr><td>225 מ״מ, s=4</td><td>2304</td><td>0.0977</td><td>12.288</td><td>13</td><td>13</td><td>1.270 מ״מ</td></tr>
+<tr><td>150 מ״מ, s=2</td><td>1152</td><td>0.1302</td><td>9.216</td><td>10</td><td>11</td><td>1.432 מ״מ</td></tr>
+<tr><td>60 מ״מ, s=1 (דוגמת העין)</td><td>576</td><td>0.1042</td><td>11.52</td><td>12</td><td>13</td><td>1.354 מ״מ</td></tr>
+</table>
+<p><span class="tag obs">OBSERVED</span> כדי לבדוק את ההשלכה, הרצתי את <code>audit_connection_width</code> האמיתי על לוח שבו לוח מלבני תלוי במוט ברוחב <span class="m">w</span> פיקסלים, ברשת 225 מ״מ ובקנה מידה 1:</p>
+<table class="t">
+<tr><th>רוחב המוט</th><th>מ״מ</th><th>קשירות 4</th><th>מבחן רוחב</th><th>הגרעין הגדול ביותר שעבר</th></tr>
+<tr><td>3 px</td><td>1.17</td><td>PASS</td><td>CONFLICT</td><td>3 px</td></tr>
+<tr><td>4 px</td><td>1.56</td><td>PASS</td><td><b>CONFLICT</b></td><td>3 px</td></tr>
+<tr><td>5 px</td><td>1.95</td><td>PASS</td><td>PASS</td><td>אין ליבה יתומה</td></tr>
+</table>
+<div class="box gap"><span class="tag gap">LIMITATION</span> בקנה מידה 1, מוט ברוחב 1.56 מ״מ <b>נדחה</b>, אף שהוא עומד בדרישת ה־1.2 מ״מ. העיגול מעלה פעמיים (ceil, ואז השלמה לאי־זוגי) הופך את הבדיקה ל<b>שמרנית</b>: היא לא תאשר בטעות מוט צר מ־1.2 מ״מ, אבל היא כן דוחה מוטות תקינים. ככל שהרשת עדינה יותר, הרוחב האפקטיבי מתקרב ל־1.2 מ״מ (1.27 מ״מ ב־s=4). <span class="tag doc">DOCUMENTED</span> D-V3-019 מתעד את הבעיה על הצב: הגרעין הטבעי דחה לוח בטעות, ואבחון שנעשה בהגדלה פי 4 אישר אותו. ההמלצה שם היא לבדוק בעתיד ברשת מוגדלת או על גאומטריה וקטורית. הקוד הנוכחי לא משנה את הסף. העלאת קנה המידה מקטינה את ההגזמה אבל עולה בזיכרון (פרק 10).</div>
+<p>המדידה הבדידה של "הגרעין הגדול ביותר שעבר" (<code>_measure_orphan_bottlenecks</code>) בודקת את כל הגרעינים האי־זוגיים מ־1 עד <span class="m">k</span>. היא מדווחת את הגדול ביותר שבו לליבה של הרכיב יש עוגן להיקף (<span class="ref" data-sym="def _measure_orphan_bottlenecks">src/layerforge_l1/connectivity_repair.py:168</span>). הקוד עצמו מבהיר שזו מדידה בדידה ולא "מדידת צוואר מדויקת".</p>
+
+<h2>הגעה גאודזית: "בליטות" ליד התמיכה</h2>
+<p>הגעה גאודזית (geodesic reach) של <span class="m">n</span> צעדים מקבוצה <span class="m">S</span> בתוך תחום <span class="m">D</span> מוגדרת כך:</p>
+<div class="mb">R_0=S\cap D,\qquad R_{i+1}=(R_i\oplus\boxplus)\cap D,\qquad \boxplus=\text{3×3 cross}</div>
+<p>זה BFS על <span class="m">G_4(D)</span> מהקבוצה <span class="m">S</span>, עד עומק <span class="m">n</span>, והלולאה נעצרת מוקדם כשאין עוד שינוי (<span class="ref" data-sym="def _geodesic_reach">src/layerforge_l1/reveal_planner.py:228</span>). המתכנן משתמש בזה כדי לאפשר "בליטות" נראות קטנות, כמו פינות קמורות וקצות קווים, עד <span class="m">n=\mathrm{round}(0.5\,\text{mm}/h)</span> צעדים מהתמיכה המבנית (<span class="ref" data-sym="nub_tolerance_mm: float = 0.5">src/layerforge_l1/reveal_planner.py:47</span>). בדוגמת הפפיון (<span class="m">h=0.1953</span>) יוצא <span class="m">n=3</span>.</p>
+
+<h2>התמרת מרחק</h2>
+<p>התמרת מרחק אוקלידית (EDT) נותנת לכל פיקסל במסכה את המרחק למרכז הפיקסל הקרוב ביותר שמחוץ למסכה. <code>scipy.ndimage.distance_transform_edt</code> מחשבת אותה מדויק בזמן ליניארי. היא משמשת בשלושה מקומות:</p>
+<ul>
+<li><b>רוחב פרט ב־intake:</b> <span class="m">w\approx 2\max \mathrm{EDT}\cdot h</span> (<span class="ref" data-sym="def _width_mm">src/layerforge_l1/core/intake.py:189</span>).</li>
+<li><b>מילוי פיקסלים שקופים:</b> כל פיקסל שקוף מקבל את צבע הפיקסל האטום הקרוב, בעזרת <code>return_indices</code>. זה נעשה רק לקלט של חישוב הפלטה.</li>
+<li><b>רוחב של פרט חסום</b> כשה־closure נכשל (<code>resize.obstruction_issues</code>).</li>
+</ul>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>הטיה מספרית.</b> לפס ברוחב 3 פיקסלים, ערך ה־EDT המרבי הוא 2: מהפיקסל האמצעי עד מרכז הפיקסל הראשון שמחוץ לפס יש 2 פיקסלים. לכן הנוסחה מחזירה <span class="m">2\cdot2\cdot h=4h</span>, בעוד הרוחב האמיתי הוא <span class="m">3h</span>. <span class="tag obs">OBSERVED</span> זה בדיוק מה שקרה לתורן של המפרשית: רוחב אמיתי 1.17 מ״מ (3 px), ובדוח <code>width_mm = 1.562</code>. המידה משמשת רק לתיאור ולא להחלטות, אבל צריך לקרוא אותה כחסם עליון בתוספת של בערך פיקסל אחד.</div>
+
+<h2>מרחק צבע: CIELAB, k-means ומקטע הערבוב</h2>
+<p>כל ההשוואות בין צבעים נעשות במרחב CIELAB, בייצוג 8 סיביות של OpenCV: <span class="m">L\in[0,255]</span> (<span class="m">L^*</span> כפול 2.55), ו־<span class="m">a,b</span> מוזזים ב־128. מרחב Lab תוכנן כך שמרחק אוקלידי בו יהיה קרוב בערך לשוני הנתפס בעין, ובזה הוא עדיף על RGB. <span class="tag derived">ANALYSIS</span> ביחידות 8 סיביות של OpenCV, ספי הקוד (14, 20) אינם ערכי <span class="m">\Delta E</span> סטנדרטיים. הם קבועים אמפיריים של הפרויקט.</p>
+<p><b>k-means</b> ממזער את סכום ריבועי המרחקים לנקודת המרכז של כל אשכול:</p>
+<div class="mb">\min_{\mu_1..\mu_k}\sum_{x\in X}\ \min_j\|x-\mu_j\|^2</div>
+<p><code>cv2.kmeans</code> רץ עם אתחול k-means++, 4 ניסיונות, ועד 50 איטרציות או שיפור קטן מ־0.5 (<span class="ref" data-sym="cv2.kmeans(samples, max_colors">src/layerforge_l1/fullres_flatten.py:100</span>). ה־seed קבוע ל־0 כדי שהתוצאה תשוחזר (<span class="ref" data-sym="cv2.setRNGSeed(config.seed)">src/layerforge_l1/core/intake.py:418</span>).</p>
+<h3>מקטע הערבוב: איך מזהים אנטי־אליאסינג</h3>
+<p>פיקסל בקצה, בין אדום לכחול, הוא בערך תערובת קמורה של שני הצבעים. המרחק שלו לכל צבע בפלטה בנפרד גדול, אבל הוא קרוב ל<b>מקטע</b> ביניהם. <code>_blend_distance</code> מחשבת לכל זוג צבעים <span class="m">a,b</span> בפלטה את ההטלה על הישר שעובר ביניהם, וחוסמת אותה לקטע (<span class="ref" data-sym="def _blend_distance">src/layerforge_l1/core/intake.py:135</span>):</p>
+<div class="mb">t^*=\mathrm{clip}\!\left(\frac{(x-a)\cdot(b-a)}{\|b-a\|^2},0,1\right),\qquad d_{\text{blend}}(x)=\min_{a,b}\big\|x-a-t^*(b-a)\big\|</div>
+<p><span class="tag obs">OBSERVED</span> עבור פלטה של אדום (200,30,30) וכחול (30,60,200), ופיקסל ביניים (115,45,115): המרחק לצבע הקרוב הוא 49.3 יחידות, והמרחק למקטע הוא 17.7 יחידות, מתחת לסף 20. לכן הפיקסל <b>אינו</b> נספר כ"אזור צבע לא מותאם". <span class="tag derived">ANALYSIS</span> תערובת ב־RGB אינה תערובת ליניארית ב־Lab, כי ההמרה לא ליניארית. זו הסיבה שהמרחק 17.7 ולא 0. ההנחה היא שהעקמומיות קטנה מהסף.</p>
+
+<h2>גאומטריה של פוליגונים: buffer, פתיחה וקוטר חסום</h2>
+<p>כשהגאומטריה וקטורית (Shapely/GEOS), <code>g.buffer(r)</code> הוא סכום מינקובסקי עם דיסק ברדיוס <span class="m">r</span>, ו־<code>g.buffer(-r)</code> היא השחיקה. אלה המקבילות הרציפות של <span class="m">\oplus</span> ו־<span class="m">\ominus</span>. לכן אותם מבחנים מופיעים פעמיים: פעם על הרסטר ופעם על פוליגונים.</p>
+<ul>
+<li><b>ליבה וקטורית:</b> <span class="m">\text{core}=G\ominus D_{0.6}</span>, ולכל רכיב שלה בודקים אם הוא נוגע בפס ההיקפי (<span class="ref" data-sym="core = geometry.buffer(-width / 2)">src/layerforge_l1/core/validation.py:107</span>).</li>
+<li><b>חלקים צרים:</b> <span class="m">G\setminus\big((G\ominus D_{w/2})\oplus D_{w/2}\big)</span>, כלומר מה שהפתיחה מוחקת. שאריות ששטחן קטן מ־<span class="m">w^2/2</span> נזרקות כ"שיניים" של מדרגות פיקסלים. זו היוריסטיקה, והקוד אומר זאת במפורש (<span class="ref" data-sym="def _narrow_parts">src/layerforge_l1/core/printkit.py:114</span>).</li>
+</ul>
+<h3>קוטר חסום בחיפוש בינארי</h3>
+<p>הפרדיקט <span class="m">P(d)=[\,G\ominus D_{d/2}\neq\emptyset\,]</span> מונוטוני יורד ב־<span class="m">d</span>: אם דיסק בקוטר <span class="m">d</span> נכנס בצורה, גם כל דיסק קטן ממנו נכנס. לכן חיפוש בינארי מוצא את הקוטר החסום, בדיוק של 0.01 מ״מ (<span class="ref" data-sym="def inscribed_diameter_mm">src/layerforge_l1/core/printkit.py:95</span>):</p>
+<pre class="code" data-file="src/layerforge_l1/core/printkit.py" data-lines="95-107"></pre>
+<p><span class="tag obs">OBSERVED</span> לחריץ בגודל <span class="m">0.5\times5</span> מ״מ הפונקציה מחזירה 0.494, כי היא מחזירה את הגבול התחתון <code>low</code>, שתמיד ≤ הקוטר האמיתי. לצורה של "משקולת" (שני עיגולים בקוטר 4 מ״מ, מחוברים בגשר ברוחב 0.6 מ״מ) הפתיחה ב־0.8 מ״מ משאירה <b>2</b> חלקים, ולכן הקוד מדווח "צוואר צר". החלק שנשאר מהגשר נמדד ברוחב 0.594 מ״מ. מספר האיטרציות הוא <span class="m">\lceil\log_2(0.8/0.01)\rceil=7</span>, ובכל אחת מהן buffer אחד על הצורה.</p>
+
+<h2>מדדי שחזור</h2>
+<p>המדד העיקרי במערכת הוא <b>שוויון מדויק</b> בין המבט הקדמי ליעד, בתוך שטח האיור (בלי הפס ההיקפי ובלי המסגרת):</p>
+<div class="mb">\text{mismatch}=\Big|\{x\in\Omega_{\text{art}}:\ c_{\mathrm{shown}(x)}\neq T(x)\}\Big|</div>
+<p>(<span class="ref" data-sym="def reconstruction">src/layerforge_l1/core/validation.py:136</span>). כל הרצה מוצלחת במסמך הזה נותנת mismatch = 0. אין במערכת מדד "דמיון" כמו IoU או PSNR לצורך קבלה. <span class="tag hist">HISTORICAL</span> ב־L-1 נמדד IoU של צללית (0.995) על הדוגמה הווקטורית orbit_bloom (<span class="ltr">STATUS.md</span>, 2026-10-16). מדד שני, <code>visible_mask_disagreement_pixels</code>, בודק שמסכות ה־visible של כל לוח מתאימות למה שהערימה באמת מראה.</p>
+<p><b>רסטריזציה ברוב קולות:</b> פוליגון מומר לרשת שמוגדלת פי 4 בעזרת <code>cv2.fillPoly</code>. פיקסל נחשב "חומר" אם לפחות 8 מתוך 16 תתי־הפיקסלים שלו מלאים (<span class="ref" data-sym="def _downsample">src/layerforge_l1/core/cad.py:116</span>). זו הדרך שבה ה־STL שנקרא מחדש מושווה למסכה (פרק 8).</p>
+
+<h2>עקומות בזייה ומרחק למקטע</h2>
+<p>קו בעורך האיור או מחבר בעורך הלוחות יכול להיות עקומת בזייה מסדר 3:</p>
+<div class="mb">B(t)=(1-t)^3P_0+3(1-t)^2t\,C_1+3(1-t)t^2C_2+t^3P_3,\qquad t\in[0,1]</div>
+<p>העקומה נדגמת ב־<b>64</b> מקטעים קבועים (<span class="ref" data-sym="CUBIC_SEGMENTS = 64">src/layerforge_l1/core/artwork.py:48</span>). כך הרצה מחדש של היומן מחזירה בדיוק את אותם פיקסלים, בלי תלות בספריית ציור. פיקסל נצבע אם המרחק ממרכזו לקו השבור קטן או שווה לרדיוס. המרחק לכל מקטע <span class="m">[a,b]</span> מחושב בהטלה חסומה, כמו במקטע הערבוב:</p>
+<div class="mb">d(q,[a,b])=\big\|q-a-\mathrm{clip}\big(\tfrac{(q-a)\cdot(b-a)}{\|b-a\|^2},0,1\big)(b-a)\big\|</div>
+
+<h2>היתכנות, אופטימיזציה ונקודות שבת</h2>
+<p>יש להבחין בין שתי שאלות. <b>שאלת היתכנות:</b> האם קיימת ערימה שעומדת בכל האילוצים הפיזיים ומשחזרת את היעד? <b>שאלת אופטימיזציה:</b> מבין הערימות האפשריות, איזו הכי טובה (פחות לוחות, פחות "תפרים")? המתכנן הנוכחי עונה על הראשונה <b>במדויק בתוך המודל שלו</b>, בעזרת closure. על השנייה הוא עונה <b>היוריסטית</b>, בעזרת beam. זה פרק 5.</p>
+<p>הכלי המתמטי שמאפשר זאת הוא <b>נקודת שבת של אופרטור מונוטוני</b>. נניח ש־<span class="m">F</span> מקטין קבוצות (<span class="m">F(X)\subseteq X</span>) ומונוטוני (<span class="m">X\subseteq Y\Rightarrow F(X)\subseteq F(Y)</span>). אז הרצת <span class="m">X_{i+1}=F(X_i)</span> מהקבוצה המלאה מתכנסת ל<b>נקודת השבת הגדולה ביותר</b>. זו נקודת שבת שמכילה כל קבוצה <span class="m">Y</span> שמקיימת <span class="m">F(Y)=Y</span>. ההוכחה בקצרה: אם <span class="m">Y\subseteq X_i</span> אז <span class="m">Y=F(Y)\subseteq F(X_i)=X_{i+1}</span>, ובאינדוקציה זה נכון לכל <span class="m">i</span>. כשיש <span class="m">n</span> איברים יש לכל היותר <span class="m">n</span> איטרציות. בפרק 5 נראה איך <code>maximal_reveal</code> ו־<code>closure</code> הם מקרים פרטיים של הטיעון הזה, ומתי הקוד חורג מהמונוטוניות.</p>

@@ -1,0 +1,682 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>LayerForge – מדריך למשתמש</title>
+<style>
+  @page { size: A4; margin: 16mm 15mm 18mm 15mm; }
+  :root { --ink: #1d2330; --muted: #5d6677; --line: #d9dee6; --accent: #2f5bd3; --soft: #f2f5fa;
+          --ok: #1d7a46; --okbg: #e5f4ea; --warn: #9a5b00; --warnbg: #fff3dc; --bad: #b3261e; --badbg: #fde8e6; }
+  * { box-sizing: border-box; }
+  html { direction: rtl; }
+  body { margin: 0; color: var(--ink); background: #fff; font: 10.6pt/1.6 "Segoe UI", Arial, "David", sans-serif; }
+  /* English words, UI labels, file names and numbers with units: an isolated left-to-right run
+     inside the right-to-left line, so the line still reads from right to left. */
+  .en, code, .ui { direction: ltr; unicode-bidi: isolate; }
+  .en { white-space: nowrap; }  /* a line break inside an English run scrambles its order in a right-to-left line */
+  .ui { font-weight: 600; background: var(--soft); border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; font-size: 9.6pt; white-space: nowrap; }
+  code { font-family: Consolas, "Cascadia Mono", monospace; font-size: 9pt; background: var(--soft); border-radius: 3px; padding: 0 3px; }
+  h1, h2, h3, h4 { line-height: 1.25; margin: 0; }
+  h2 { font-size: 17pt; color: var(--accent); border-bottom: 2px solid var(--accent); padding-bottom: 4px; margin: 0 0 10px; break-before: page; }
+  h3 { font-size: 12.5pt; margin: 16px 0 6px; }
+  h4 { font-size: 10.8pt; margin: 12px 0 4px; color: #333; }
+  p { margin: 0 0 7px; }
+  ul, ol { margin: 0 0 8px; padding-inline-start: 20px; }
+  li { margin: 2px 0; }
+  table { width: 100%; border-collapse: collapse; margin: 6px 0 10px; font-size: 9.6pt; break-inside: auto; }
+  th, td { border: 1px solid var(--line); padding: 4px 6px; text-align: start; vertical-align: top; }
+  th { background: var(--soft); font-weight: 700; }
+  tr { break-inside: avoid; }
+  figure { margin: 8px 0 12px; break-inside: avoid; text-align: center; }
+  figure img { max-width: 100%; border: 1px solid var(--line); border-radius: 4px; }
+  figcaption { font-size: 8.8pt; color: var(--muted); margin-top: 3px; }
+  .narrow img { max-width: 62%; }
+  .tiny img { max-width: 40%; }
+  .box { border: 1px solid var(--line); border-inline-start: 5px solid var(--accent); background: #f8faff; border-radius: 6px; padding: 8px 12px; margin: 8px 0 12px; break-inside: avoid; }
+  .box.warn { border-inline-start-color: var(--warn); background: #fffaf0; }
+  .box.bad { border-inline-start-color: var(--bad); background: #fff6f5; }
+  .box.ok { border-inline-start-color: var(--ok); background: #f4fbf6; }
+  .box h4 { margin-top: 0; }
+  .badge { direction: ltr; unicode-bidi: isolate; display: inline-block; font-size: 8.6pt; font-weight: 700; border-radius: 999px; padding: 0 7px; white-space: nowrap; }
+  .b-ok { color: var(--ok); background: var(--okbg); } .b-warn { color: var(--warn); background: var(--warnbg); }
+  .b-bad { color: var(--bad); background: var(--badbg); } .b-n { color: #4b5363; background: #eceef2; }
+  .b-out { color: #4b5363; border: 1px dashed #4b5363; }
+  .cover { height: 250mm; display: flex; flex-direction: column; justify-content: center; text-align: center; }
+  .cover h1 { font-size: 34pt; color: var(--accent); margin-bottom: 6px; }
+  .cover .sub { font-size: 15pt; margin-bottom: 26px; }
+  .cover img { width: 80%; margin: 0 auto 18px; border: 1px solid var(--line); border-radius: 6px; }
+  .cover .meta { color: var(--muted); font-size: 10pt; }
+  .toc { columns: 2; column-gap: 24px; font-size: 10.4pt; }
+  .toc li { break-inside: avoid; }
+  .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 10px 0; }
+  .steps div { background: var(--soft); border: 1px solid var(--line); border-radius: 6px; padding: 8px; text-align: center; font-size: 9.6pt; }
+  .steps b { display: block; font-size: 16pt; color: var(--accent); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: start; }
+  .k { color: var(--muted); }
+  .nobreak { break-inside: avoid; }
+</style>
+</head>
+<body>
+
+<!-- ============================================================ cover -->
+<section class="cover">
+  <h1><span class="en">LayerForge</span></h1>
+  <div class="sub">מדריך מלא לממשק המשתמש – מתמונה שטוחה לגיליונות שכבה מודפסים</div>
+  <img src="img/review_full.png" alt="מסך הסקירה והעריכה">
+  <div class="meta">גרסה <span class="en">0.1.0</span> · אבן דרך <span class="en">L4</span> · עודכן 30 באוקטובר 2026<br>
+    צילומי המסך מבוססים על תמונת הבדיקה של הפרויקט (סירת מפרש) ועל הממשק החדש של מסך הסקירה.</div>
+</section>
+
+<!-- ============================================================ toc -->
+<h2 style="break-before: page">תוכן העניינים</h2>
+<ol class="toc">
+  <li>מה זה <span class="en">LayerForge</span> ומושגי יסוד</li>
+  <li>הפעלה, סגירה והיכן נשמרים הקבצים</li>
+  <li>מבנה המסך: סרגל עליון, כרטיסי מצב ולשוניות</li>
+  <li>שלב 1 – ייבוא תמונה והצעת שכבות</li>
+  <li>שלב 2 – סקירה ועריכה (המסך המרכזי)</li>
+  <li>כלי העריכה וכל פעולות השכבה</li>
+  <li><span class="en">Accept front view as artwork</span> – הסבר מלא</li>
+  <li>בדיקות תקינות ומה המשמעות של כל כשל</li>
+  <li>היסטוריה, ביטול ושמירה</li>
+  <li>שלב 3 – הערכת יכולת הדפסה (<span class="en">Printability</span>)</li>
+  <li>כשמשהו לא מודפס: גודל פיזי, תיקון ידני ורזולוציה</li>
+  <li>צביעה מחדש של אזורים ביצירה (<span class="en">Artwork colors</span>)</li>
+  <li>שלב 4 – ערכת הדפסה (<span class="en">Print kit</span>)</li>
+  <li>מה זה <span class="en">Preset</span>, ומה ההבדל בין <span class="en">Printability</span> לבין <span class="en">Print kit</span></li>
+  <li>מילון סטטוסים</li>
+  <li>בעיות נפוצות ופתרונות</li>
+  <li>מילון מונחים</li>
+</ol>
+
+<div class="box">
+  <h4>תשובות קצרות לשאלות שלך</h4>
+  <p><b>מה זה <span class="ui">Preset</span>?</b> רשימה מוכנה של פרמטרים של המדפסת (קוטר נחיר, רוחב קו, גובה שכבה, פתח מינימלי וכו׳). הוא <b>לא</b> שלב נפרד, אלא קובץ ערכים שממלא את הטופס <span class="ui">Printer / process</span>. אותו טופס מופיע גם בלשונית <span class="ui">Printability</span> וגם בלשונית <span class="ui">Print kit</span>, ושתיהן משתמשות באותם ערכים.</p>
+  <p><b>מה ההבדל בין <span class="ui">Printability</span> לבין <span class="ui">Print kit</span>?</b> <span class="ui">Printability</span> רק <b>מעריכה</b> את הטיוטה הנוכחית מול המדפסת ומחזירה רשימת סיכונים ומפות; היא לא יוצרת קבצים להדפסה. <span class="ui">Print kit</span> <b>מייצאת</b> קובץ <span class="en">STEP</span> וקובץ <span class="en">STL</span> לכל שכבה, פותחת אותם מחדש ובודקת אותם, מריצה בעצמה את אותה הערכה ויוצרת מדריך, מניפסט, סיכומי ביקורת וקובץ <span class="en">zip</span> להורדה. פירוט בפרק 14.</p>
+  <p><b>מה זה <span class="ui">Accept front view as artwork</span>?</b> אישור מכוון לשינוי נראה: אחרי עריכה ששינתה את מה שרואים מקדימה, הטיוטה הופכת ללא תקינה כי המבט הקדמי כבר לא זהה ליצירה המאושרת. הלחיצה הופכת את המבט הקדמי הנוכחי ליצירה המאושרת החדשה, והטיוטה חוזרת להיות תקינה (אם אין כשלים אחרים). פירוט בפרק 7.</p>
+</div>
+
+<!-- ============================================================ 1 -->
+<h2>1. מה זה <span class="en">LayerForge</span> ומושגי יסוד</h2>
+<p><span class="en">LayerForge</span> הופכת איור בצבעים שטוחים (<span class="en">PNG</span> או <span class="en">JPEG</span>) לערימה של <b>גיליונות שכבה</b> פיזיים שמדפיסים כל אחד בנפרד במדפסת תלת־ממד, ומניחים זה על זה. כשמסתכלים על הערימה מלפנים רואים את האיור: כל שכבה מכסה חלק מהשכבות שמאחוריה, ו<b>חורים</b> (<span class="en">cutouts</span>) בשכבות הקדמיות חושפים את הצבעים שמאחור.</p>
+<div class="steps">
+  <div><b>1</b>ייבוא והצעה<br><span class="en">Import &amp; proposal</span></div>
+  <div><b>2</b>סקירה ועריכה<br><span class="en">Review &amp; edit</span></div>
+  <div><b>3</b>הערכת הדפסה<br><span class="en">Printability</span></div>
+  <div><b>4</b>ערכת הדפסה<br><span class="en">Print kit</span></div>
+</div>
+<h3>מושגי יסוד</h3>
+<table>
+  <tr><th style="width:26%">מושג</th><th>הסבר</th></tr>
+  <tr><td>שכבה / גיליון (<span class="en">layer / sheet</span>)</td><td>חלק פיזי אחד בערימה. לכל שכבה <b>צבע פילמנט אחד</b> (החלטת תכנון בגרסה זו). אותו צבע יכול להופיע בכמה שכבות.</td></tr>
+  <tr><td>קדמי / אחורי (<span class="en">front / back</span>)</td><td>הקדמית קרובה לצופה. ברשימת השכבות שכבה 1 היא הקדמית ביותר.</td></tr>
+  <tr><td>חור (<span class="en">cutout</span>)</td><td>פתח אמיתי בשכבה שדרכו רואים את השכבות שמאחור. החורים נשמרים כחורים אמיתיים בקובצי ה־<span class="en">CAD</span>.</td></tr>
+  <tr><td>שוליים משותפים (<span class="en">perimeter</span>)</td><td>מסגרת ברוחב <span class="en">12.5 mm</span> סביב כל שכבה. היא מחזיקה את השכבה כחלק אחד ומיישרת את כל השכבות זו מול זו. היצירה עצמה תופסת את השטח שבפנים.</td></tr>
+  <tr><td>אי צף (<span class="en">island</span>)</td><td>חתיכת חומר שלא מחוברת לשאר השכבה, ולכן תיפול בהדפסה. צריך לגשר אליה או למחוק אותה.</td></tr>
+  <tr><td>מבט קדמי (<span class="en">front view / assembled</span>)</td><td>מה שרואים כשמסתכלים על הערימה המורכבת מלפנים.</td></tr>
+  <tr><td>יצירה מאושרת (<span class="en">reviewed artwork</span>)</td><td>התמונה שהמבט הקדמי חייב להיות זהה לה. בהתחלה זו התמונה אחרי עיבוד הצבעים; אפשר לעדכן אותה במכוון (פרק 7).</td></tr>
+  <tr><td>טיוטה (<span class="en">draft</span>)</td><td>מצב העריכה הנוכחי של הפרויקט. היא נשמרת אוטומטית אחרי כל עריכה.</td></tr>
+</table>
+<div class="box warn"><p><b>חשוב:</b> כל מה שהתוכנה בודקת הוא גאומטריה וקבצים. רק הדפסה אמיתית שאתה בודק יכולה לאשר שהתוצאה עובדת פיזית, ולכן מצב ההדפסה הפיזית מוצג תמיד כ־<span class="badge b-out">NOT VERIFIED</span>.</p></div>
+
+<!-- ============================================================ 2 -->
+<h2>2. הפעלה, סגירה והיכן נשמרים הקבצים</h2>
+<h3>הפעלה</h3>
+<ol>
+  <li>לחץ פעמיים על <code>LayerForge.exe</code> (בתיקייה <code>dist\LayerForge</code>, או אחרי חילוץ קובץ ה־<span class="en">zip</span>). לא צריך להתקין <span class="en">Python</span>.</li>
+  <li>נפתח חלון קטן בשם <span class="en">LayerForge</span>, והאפליקציה נפתחת בדפדפן ברירת המחדל.</li>
+  <li>אם הדפדפן לא נפתח, לחץ <span class="ui">Open LayerForge</span> בחלון הקטן.</li>
+</ol>
+<h3>החלון הקטן</h3>
+<table>
+  <tr><th style="width:30%">פריט</th><th>מה הוא עושה</th></tr>
+  <tr><td>שורת המצב</td><td><span class="en">Starting the local server…</span> בזמן העלייה, ואחר כך <span class="en">Running at http://127.0.0.1:8765/</span> (או פורט אחר אם 8765 תפוס).</td></tr>
+  <tr><td><span class="ui">Open LayerForge</span></td><td>פותח שוב את האפליקציה בדפדפן.</td></tr>
+  <tr><td><span class="ui">Projects folder</span></td><td>פותח את תיקיית הפרויקטים בסייר הקבצים.</td></tr>
+  <tr><td><span class="ui">Quit</span> או סגירת החלון</td><td>עוצר את האפליקציה בצורה מסודרת. אם עבודה עדיין רצה, תופיע שאלת אישור; עצירה באמצע מאבדת רק את תוצאת השלב שרץ, והפרויקט עצמו נשמר.</td></tr>
+</table>
+<div class="box warn"><p><b>סגירת לשונית הדפדפן לא סוגרת את <span class="en">LayerForge</span>.</b> כדי לעצור אותה (למשל לפני עדכון גרסה), סגור את החלון הקטן או לחץ <span class="ui">Quit</span>.</p></div>
+<h3>היכן נשמרים הקבצים</h3>
+<table>
+  <tr><th style="width:30%">מה</th><th>היכן</th></tr>
+  <tr><td>פרויקטים, תצוגות וערכות הדפסה</td><td><code>Documents\LayerForge</code> (תיקיית המסמכים שלך, גם אם היא ב־<span class="en">OneDrive</span>)</td></tr>
+  <tr><td>קובץ יומן לדיווח על בעיות</td><td><code>%LOCALAPPDATA%\LayerForge\logs\layerforge.log</code></td></tr>
+  <tr><td>תיקיית האפליקציה</td><td>לא נכתב אליה כלום, כך שאפשר להחליף אותה בגרסה חדשה בלי לאבד פרויקטים.</td></tr>
+</table>
+<p>הפעלה שנייה בזמן שהאפליקציה כבר רצה לא פותחת עותק נוסף, אלא רק פותחת את הדפדפן על העותק שרץ. לתיקיית פרויקטים אחרת: <code>LayerForge.exe --workspace "D:\my projects"</code> (למשל בקיצור דרך).</p>
+
+<!-- ============================================================ 3 -->
+<h2>3. מבנה המסך: סרגל עליון, כרטיסי מצב ולשוניות</h2>
+<figure><img src="img/topbar.png" alt=""><figcaption>הסרגל העליון</figcaption></figure>
+<p><b>הסרגל העליון:</b> השם <span class="en">LayerForge</span> (לחיצה חוזרת למסך הייבוא), רשימה נפתחת <span class="ui">Open project…</span> לפתיחת פרויקט קיים (ליד כל פרויקט מופיע השלב שלו: <span class="en">proposal / review / kit</span>), והכפתור <span class="ui">New project</span>.</p>
+<figure><img src="img/status_tabs.png" alt=""><figcaption>שלושת כרטיסי המצב ומתחתם ארבע הלשוניות</figcaption></figure>
+<h3>שלושת כרטיסי המצב</h3>
+<p>שלוש רמות ביטחון שונות שלעולם לא מתערבבות:</p>
+<table>
+  <tr><th style="width:24%">כרטיס</th><th>מה הוא אומר</th></tr>
+  <tr><td><span class="en">GEOMETRY / CAD</span></td><td>האם הטיוטה עוברת את כל בדיקות התקינות (<span class="en">Valid geometry</span> / <span class="en">Invalid draft</span>), והאם קובצי ה־<span class="en">CAD</span> כבר יוצאו ונבדקו בפתיחה מחדש (רק אחרי בניית ערכה שתואמת לטיוטה הנוכחית).</td></tr>
+  <tr><td><span class="en">FDM PRINTABILITY (ESTIMATE)</span></td><td>תוצאת ההערכה מול המדפסת: <span class="en">Not estimated</span>, <span class="en">No risks found</span>, <span class="en">Risks reported</span>, <span class="en">Unsupported features</span>, או <span class="en">Estimate out of date</span> אם הטיוטה השתנתה מאז. זו הערכה גאומטרית, לא סימולציה של תוכנת חיתוך (<span class="en">slicer</span>).</td></tr>
+  <tr><td><span class="en">PHYSICAL PRINT</span></td><td>תמיד <span class="badge b-out">NOT VERIFIED</span>. אף כפתור לא משנה אותו; רק הדפסת ניסיון שלך מאמתת.</td></tr>
+</table>
+<h3>ארבע הלשוניות</h3>
+<p>הלשוניות ממוספרות לפי סדר העבודה. לשוניות 2–4 נפתחות רק אחרי שהתחלת סקירה של אחת ההצעות. כשעבודה ארוכה רצה מופיע מעל הלשוניות פס כחול עם גלגל מסתובב, שם השלב הנוכחי והזמן שעבר; אפשר להמשיך לעיין בדף בזמן הזה.</p>
+<figure><img src="img/error.png" alt=""><figcaption>הודעת שגיאה אדומה עם הסבר. <span class="ui">Dismiss</span> סוגר אותה.</figcaption></figure>
+
+<!-- ============================================================ 4 -->
+<h2>4. שלב 1 – ייבוא תמונה והצעת שכבות</h2>
+<div class="two">
+  <figure><img src="img/import.png" alt=""><figcaption>מסך פרויקט חדש</figcaption></figure>
+  <div>
+    <ol>
+      <li>גרור תמונה לאזור המקווקו או לחץ עליו כדי לבחור קובץ (<span class="en">.png .jpg .jpeg .jfif .jpe</span>, עד <span class="en">64 MB</span>).</li>
+      <li>מלא את ההגדרות (טבלה למטה).</li>
+      <li>לחץ <span class="ui">Import and propose layers</span>. ההצעה רצה ברקע ויכולה לקחת מחצי דקה ועד כמה דקות.</li>
+    </ol>
+    <p>מימין מופיעה רשימת הפרויקטים הקיימים; לחיצה על שם פותחת את הפרויקט.</p>
+  </div>
+</div>
+<table>
+  <tr><th style="width:24%">שדה</th><th>משמעות</th></tr>
+  <tr><td><span class="ui">Project name</span></td><td>שם הפרויקט (ברירת מחדל: שם הקובץ).</td></tr>
+  <tr><td><span class="ui">Grid scale</span></td><td>רזולוציית הרשת שבה מחושבות צורות השכבות: <span class="en">1</span> = <span class="en">0.391 mm</span> לפיקסל (מהיר, קצוות גסים); <span class="en">2</span> = <span class="en">0.195 mm</span> (ברירת מחדל); <span class="en">4</span> = <span class="en">0.098 mm</span> (הכי חד, איטי מאוד ודורש הרבה זיכרון).</td></tr>
+  <tr><td><span class="ui">Sheet size (mm)</span></td><td>גודל הגיליון המרובע (ברירת מחדל <span class="en">225 mm</span>), כולל השוליים המשותפים של <span class="en">12.5 mm</span>.</td></tr>
+  <tr><td><span class="ui">Sheet thickness (mm)</span></td><td>עובי כל שכבה (ברירת מחדל <span class="en">1.6 mm</span>). אפשר לשנות לכל שכבה בנפרד אחר כך.</td></tr>
+  <tr><td><span class="ui">Max colors</span></td><td>מספר הצבעים המרבי שיילקחו מהתמונה (<span class="en">2–32</span>, ברירת מחדל <span class="en">12</span>). זו תקרה ולא יעד: צבעים קרובים מתאחדים. פחות צבעים = פחות שכבות והחלפות פילמנט; יותר צבעים = נאמנות גבוהה יותר אבל יותר שכבות.</td></tr>
+</table>
+
+<h3>מסך ההצעה (<span class="en">L1 proposal</span>)</h3>
+<figure><img src="img/proposal.png" alt=""><figcaption>טבלת המועמדים, הפלטה והדגלים לבדיקה</figcaption></figure>
+<p>המערכת מתכננת אוטומטית כמה <b>מועמדים</b> (סידורי שכבות שונים) ובוחרת אחד כמומלץ (<span class="badge b-ok">selected</span>). הכותרת מציגה <span class="badge b-ok">Ready for review</span> אם יש מועמד שעבר הכול, או <span class="badge b-warn">Needs your decision</span> אם לא.</p>
+<table>
+  <tr><th style="width:24%">עמודה</th><th>משמעות</th></tr>
+  <tr><td><span class="en">Candidate</span></td><td>שם שיטת התכנון (למשל <span class="en">beam_area</span>, <span class="en">beam_colors</span>).</td></tr>
+  <tr><td><span class="en">Status</span></td><td><span class="badge b-ok">VALID</span> = עבר את כל הבדיקות; <span class="badge b-bad">PLANNING_FAILED</span> = לא נמצא פתרון, והסיבה מוצגת.</td></tr>
+  <tr><td><span class="en">Sheets</span></td><td>מספר השכבות.</td></tr>
+  <tr><td><span class="en">Colors front → back</span></td><td>צבעי השכבות מהקדמית לאחורית.</td></tr>
+  <tr><td><span class="en">Split regions</span></td><td>כמה אזורים בצבע אחד פוצלו בין יותר משכבה אחת (יוצר "תפרים").</td></tr>
+  <tr><td><span class="en">Mismatch px</span></td><td>פיקסלים שבהם המבט הקדמי שונה מהתמונה המעובדת; <span class="en">0</span> = זהה.</td></tr>
+  <tr><td><span class="en">Time s</span></td><td>זמן התכנון בשניות.</td></tr>
+  <tr><td><span class="ui">Review this candidate</span></td><td>מתחיל את שלב הסקירה עם המועמד הזה. <b>אפשר לבחור מועמד פעם אחת בלבד לכל פרויקט</b>; כדי לנסות מועמד אחר, ייבא את התמונה שוב כפרויקט חדש.</td></tr>
+</table>
+<h4>דגלים לבדיקה (<span class="en">Flags to review</span>)</h4>
+<p>הערות על התמונה ועל התכנון, בדרגות <span class="badge b-bad">BLOCKER</span> (חוסם), <span class="badge b-warn">WARN</span> (כדאי לבדוק) ו־<span class="badge b-n">INFO</span> (מידע). דוגמאות נפוצות:</p>
+<table>
+  <tr><th style="width:36%">דגל</th><th>משמעות</th></tr>
+  <tr><td><span class="en">UNMATCHED_COLOR_REGIONS</span></td><td>אזורים שלא מתאימים לאף צבע בפלטה; ייתכן שחסר צבע או שזה הצללה.</td></tr>
+  <tr><td><span class="en">SUB_WIDTH_FEATURES</span></td><td>פרטים נראים צרים מ־<span class="en">1.2 mm</span>; צריך לחשוף אותם דרך חורים בשכבות קדמיות.</td></tr>
+  <tr><td><span class="en">DEPTH_ORDER_NOT_UNIQUE</span></td><td>כמה סדרי שכבות נותנים אותו מבט קדמי; העומק לא נקבע מהתמונה, ואתה בוחר.</td></tr>
+  <tr><td><span class="en">DEPTH_ORDER_IS_STRUCTURAL</span></td><td>הסדר נבחר לפי יכולת הדפסה ושחזור מדויק, לא לפי עומק "אמיתי" בתמונה.</td></tr>
+  <tr><td><span class="en">COLOR_REGIONS_SPLIT_ACROSS_SHEETS</span></td><td>חלק מהאזורים בצבע אחד מודפסים ביותר משכבה אחת.</td></tr>
+</table>
+<figure><img src="img/proposal_previews.png" alt=""><figcaption>תצוגות ההצעה: תמונת מקור, יעד בצבעים שטוחים, מבט קדמי מורכב ומבט מפורק</figcaption></figure>
+<p>שורת <span class="en">Selected candidate CAD check</span> מראה שכבר בשלב ההצעה המועמד הנבחר יוצא ל־<span class="en">STEP/STL</span>, נפתח מחדש ונבדק. אם אין מועמד תקין, מוצגת <b>מפת חסימות</b> שמראה היכן אי אפשר לתמוך ביצירה; מרחיבים או מסירים את הפרטים האלה בתמונה ומייבאים שוב.</p>
+
+<!-- ============================================================ 5 -->
+<h2>5. שלב 2 – סקירה ועריכה (המסך המרכזי)</h2>
+<figure><img src="img/review_full.png" alt=""><figcaption>מסך הסקירה: סרגל הפעולות למעלה; בממשק (שכתוב באנגלית) רשימת השכבות משמאל, הבמה במרכז ופאנל השכבה הנבחרת מימין</figcaption></figure>
+<h3>סרגל הסקירה (למעלה)</h3>
+<figure><img src="img/review_bar.png" alt=""></figure>
+<table>
+  <tr><th style="width:30%">פריט</th><th>משמעות</th></tr>
+  <tr><td><span class="badge b-ok">Valid draft</span> / <span class="badge b-bad">Invalid draft</span></td><td>האם הטיוטה תקינה. ליד זה: מספר שכבות, גובה הערימה, מספר עריכות ו־<span class="en">saved automatically</span>.</td></tr>
+  <tr><td><span class="ui">↶ Undo last edit</span></td><td>מבטל את העריכה האחרונה.</td></tr>
+  <tr><td><span class="ui">Verify save/reload</span></td><td>בודק שהשמירה אמינה: טוען את הפרויקט מהדיסק, מריץ מחדש את כל העריכות מההתחלה ומשווה לתוצאה השמורה (פרק 9).</td></tr>
+  <tr><td><span class="ui">Accept front view as artwork…</span></td><td>מאשר שינוי נראה מכוון (פרק 7).</td></tr>
+  <tr><td><span class="ui">Printability →</span></td><td>מעבר ללשונית הערכת ההדפסה.</td></tr>
+  <tr><td><span class="ui">Build print kit →</span></td><td>מעבר ללשונית ערכת ההדפסה (הבנייה עצמה מתחילה שם). כבוי כשהטיוטה לא תקינה.</td></tr>
+</table>
+
+<div class="two">
+  <div>
+    <h3>רשימת השכבות</h3>
+    <p>מהקדמית (<span class="en">Front (viewer side)</span>) ועד האחורית (<span class="en">Back</span>). בכל שורה: מספר, צבע, שם הקובץ (<span class="en">layer_05_1c478d</span> = שכבה 05 מהאחור, צבע <span class="en">#1C478D</span>), עובי, מספר חורים, ואם יש: שוליים מוגבהים (<span class="en">rim</span>), איים (באדום) ו־<span class="en">vector</span> (גאומטריה וקטורית מדויקת). תג <span class="badge b-bad">fails</span> מופיע רק בשכבה שנכשלה בבדיקה. לחיצה בוחרת את השכבה.</p>
+    <p>מתחת לרשימה: <span class="ui">Edit history</span>, שנפתחת אוטומטית כשיש עריכות (פרק 9).</p>
+  </div>
+  <figure class="nobreak"><img src="img/layers.png" alt="" style="max-width:70%"><figcaption>רשימת השכבות</figcaption></figure>
+</div>
+
+<h3>הבמה (התמונה הגדולה במרכז)</h3>
+<figure class="narrow"><img src="img/stage.png" alt=""><figcaption>הבמה, ומתחתיה כלי העריכה</figcaption></figure>
+<table>
+  <tr><th style="width:26%">תצוגה</th><th>מה רואים</th></tr>
+  <tr><td><span class="ui">Assembled</span></td><td>ברירת המחדל: המבט הקדמי של כל הערימה.</td></tr>
+  <tr><td><span class="ui">Selected layer</span></td><td>השכבה הנבחרת לבד. אפור בהיר = חור.</td></tr>
+  <tr><td><span class="ui">Changes vs base</span></td><td>כל השינויים מאז ההצעה המקורית. אדום = שינוי נראה מקדימה, כחול = שינוי מוסתר מאחורי שכבות אחרות.</td></tr>
+  <tr><td><span class="ui">Changes vs previous</span></td><td>השינוי שנעשה בפעולה האחרונה (מופיע אחרי עריכה).</td></tr>
+</table>
+<p>מעבר עכבר מעל התמונה מציג קואורדינטות במילימטרים מהפינה השמאלית התחתונה של הגיליון. לחיצה על תמונה קטנה בכל מקום בממשק פותחת אותה בגודל מלא.</p>
+
+<h3>פאנל השכבה הנבחרת</h3>
+<div class="two">
+  <figure class="nobreak"><img src="img/inspector.png" alt="" style="max-width:78%"></figure>
+  <div>
+    <ul>
+      <li><b>כותרת:</b> שם, מיקום (<span class="en">Layer 1 of 6 from the front</span>), צבע ותג <span class="badge b-ok">ok</span> / <span class="badge b-bad">fails</span>.</li>
+      <li><b>תמונה ממוזערת:</b> לחיצה מציגה את השכבה על הבמה.</li>
+      <li><b>ארבעה נתונים:</b> עובי, חורים, איים, ואחוז השטח שיש בו חומר.</li>
+      <li><span class="en">APPEARANCE</span>: צבע + <span class="ui">Recolor</span>; עובי + <span class="ui">Set</span>.</li>
+      <li><span class="en">ORDER</span>: <span class="ui">↑ Toward front</span> / <span class="ui">↓ Toward back</span> מזיזים את השכבה צעד אחד.</li>
+      <li><span class="en">OPTIONAL RIM</span>, <span class="en">MERGE</span>, <span class="en">DETAILS</span>: מקטעים מתקפלים (פרק 6).</li>
+    </ul>
+  </div>
+</div>
+
+<h3>המקטעים המתקפלים מתחת לבמה</h3>
+<figure class="narrow"><img src="img/sections.png" alt=""></figure>
+<table>
+  <tr><th style="width:24%">מקטע</th><th>תוכן</th></tr>
+  <tr><td><span class="en">Validation</span></td><td>תוצאות בדיקות התקינות (פרק 8). <b>נפתח אוטומטית</b> כשהטיוטה לא תקינה או כשיש איים.</td></tr>
+  <tr><td><span class="en">Edit #n</span> / <span class="en">Last action</span></td><td>מה שינתה הפעולה האחרונה. נפתח אוטומטית אחרי שינוי נראה.</td></tr>
+  <tr><td><span class="en">More previews</span></td><td>מבט מפורק של הערימה והשוואה: יצירה מאושרת | מורכב | הבדלים באדום.</td></tr>
+  <tr><td><span class="en">Advanced</span></td><td>בקשת עריכה ידנית ב־<span class="en">JSON</span> ו־<span class="ui">Reload from disk</span>.</td></tr>
+</table>
+<p>מקטע שפתחת או סגרת נשאר כך גם אחרי עריכות.</p>
+
+<!-- ============================================================ 6 -->
+<h2>6. כלי העריכה וכל פעולות השכבה</h2>
+<p>כל עריכה פועלת על <b>השכבה הנבחרת</b>. כשבוחרים כלי עריכה, הבמה עוברת אוטומטית לתצוגת <span class="ui">Selected layer</span> כדי שתראה מה משתנה. אחרי ציור או לחיצה מופיע מלבן <span class="en">Pending edit</span> עם תיאור הפעולה; שום דבר לא משתנה עד שלוחצים <span class="ui">Apply edit</span> (או <span class="ui">Cancel</span>).</p>
+<table>
+  <tr><th style="width:9%">קבוצה</th><th style="width:20%">כלי</th><th>איך משתמשים ומה קורה</th></tr>
+  <tr><td></td><td><span class="ui">Inspect</span></td><td>רק מסתכלים: מעבר עכבר מציג קואורדינטות, לחיצה מסמנת נקודה.</td></tr>
+  <tr><td rowspan="3"><span class="en">ADD</span></td><td><span class="ui">Add circle</span></td><td>גרור מהמרכז החוצה: מוסיף עיגול חומר.</td></tr>
+  <tr><td><span class="ui">Add rectangle</span></td><td>גרור מלבן: מוסיף חומר.</td></tr>
+  <tr><td><span class="ui">Bridge</span></td><td>גרור קו: מוסיף פס חומר ברוחב שבשדה <span class="en">width</span>, למשל לחיבור אי לשאר השכבה.</td></tr>
+  <tr><td rowspan="3"><span class="en">CUT</span></td><td><span class="ui">Cut circle</span></td><td>גרור מהמרכז החוצה: חותך חור עגול.</td></tr>
+  <tr><td><span class="ui">Cut rectangle</span></td><td>גרור מלבן: חותך חור.</td></tr>
+  <tr><td><span class="ui">Cut slot</span></td><td>גרור קו: חותך חריץ ברוחב שבשדה <span class="en">width</span>, למשל להרחבת חריץ צר מדי.</td></tr>
+  <tr><td rowspan="3"><span class="en">FIX</span></td><td><span class="ui">Fill cutout</span></td><td>לחץ בתוך חור: סוגר אותו. לחיצה על חומר מחזירה שגיאה (<span class="en">there is no cutout to fill</span>).</td></tr>
+  <tr><td><span class="ui">Remove island</span></td><td>לחץ על אי צף: מוחק אותו.</td></tr>
+  <tr><td><span class="ui">Split region</span></td><td>לחץ על אזור נראה: מעביר אותו לשכבה חדשה מלפנים.</td></tr>
+</table>
+<p><b>אפשרויות לכלי ציור:</b> <span class="en">width</span> (רוחב פס או חריץ במ״מ), ו־<span class="en">precision</span>: <span class="en">exact vector</span> (גאומטריה מדויקת במ״מ שעוברת ישירות ל־<span class="en">CAD</span>; מומלץ) או <span class="en">grid raster</span> (מעוגל לרשת הפיקסלים).</p>
+<h3>פעולות נוספות בפאנל השכבה</h3>
+<table>
+  <tr><th style="width:24%">פעולה</th><th>הסבר</th></tr>
+  <tr><td><span class="ui">Recolor</span></td><td>משנה את צבע הפילמנט של השכבה. לא משנה גאומטריה.</td></tr>
+  <tr><td><span class="ui">Set</span> (<span class="en">Thickness</span>)</td><td>עובי השכבה (מינימום <span class="en">0.2 mm</span>). משפיע על הגובה בערימה ועל קובצי ה־<span class="en">CAD</span>.</td></tr>
+  <tr><td><span class="ui">Toward front / back</span></td><td>מזיז את השכבה צעד אחד בסדר הערימה. אם ההזזה משנה את המבט הקדמי, הטיוטה תסומן כלא תקינה (בטל, או אשר לפי פרק 7).</td></tr>
+  <tr><td><span class="en">Optional rim</span></td><td>שוליים מוגבהים על פס השוליים המשותף של <span class="en">12.5 mm</span>: סמן את התיבה, קבע רוחב (<span class="en">0.5–12.5 mm</span>) וגובה כולל, ולחץ <span class="ui">Apply rim setting</span>. כבוי כברירת מחדל ואף פעם לא חובה. לביטול: הסר את הסימון ולחץ שוב.</td></tr>
+  <tr><td><span class="en">Merge</span></td><td>בחר שכבה אחרת ולחץ <span class="ui">Merge</span>: היא מתאחדת לתוך השכבה הנבחרת (שכבה אחת פחות).</td></tr>
+  <tr><td><span class="en">Details</span></td><td>מזהה קבוע, סדר, גובה הרכבה <span class="en">z</span>, סוג גאומטריה (<span class="en">raster mask</span> או <span class="en">exact vector</span>), אחוז חומר ופיקסלים נראים.</td></tr>
+  <tr><td><span class="en">Advanced → JSON</span></td><td>כתיבת בקשת עריכה בפורמט התיעודי, למשל <code>{"op": "recolor", "sheet": "…", "color": "#AABBCC"}</code>, ואז <span class="ui">Review request</span>. מומלץ רק למי שמכיר את הפורמט. פעולות שדורשות קובץ מסכה זמינות רק משורת הפקודה.</td></tr>
+</table>
+
+<!-- ============================================================ 7 -->
+<h2>7. <span class="en">Accept front view as artwork</span> – הסבר מלא</h2>
+<p>לכל טיוטה יש <b>יצירה מאושרת</b>: התמונה שהמבט הקדמי של הערימה חייב להיות זהה לה, פיקסל לפיקסל. זה מה שמבטיח שהערימה המודפסת תיראה בדיוק כמו האיור.</p>
+<p>יש עריכות שמשנות רק דברים מוסתרים (חומר מאחורי שכבות אחרות, צבע, עובי), והמבט הקדמי נשאר זהה. אבל יש עריכות שמשנות את <b>מה שרואים</b>, למשל חריץ בשכבה הקדמית. אחרי עריכה כזו:</p>
+<ul>
+  <li>המבט הקדמי כבר לא זהה ליצירה המאושרת (<span class="en">reconstruction differs from target by … px</span>).</li>
+  <li>הטיוטה מסומנת <span class="badge b-bad">DRAFT_INVALID</span>, מופיע באנר צהוב <span class="en">Draft invalid</span>, והכפתור <span class="ui">Build print kit →</span> נכבה.</li>
+  <li>בהיסטוריה העריכה מסומנת <span class="badge b-bad">Visible change</span> <span class="badge b-bad">invalid</span>.</li>
+</ul>
+<figure><img src="img/invalid_bar.png" alt=""><img src="img/invalid_banner.png" alt="" style="margin-top:6px; max-width:60%"><figcaption>אחרי שינוי נראה: טיוטה לא תקינה וכפתור הערכה כבוי</figcaption></figure>
+<p>זה מכוון: המערכת לא מניחה שכל שינוי נראה רצוי. יש שתי אפשרויות:</p>
+<div class="two">
+  <div class="box"><h4>השינוי לא רצוי</h4><p>לחץ <span class="ui">↶ Undo last edit</span> או <span class="ui">Revert here</span> בהיסטוריה.</p></div>
+  <div class="box ok"><h4>השינוי רצוי</h4><p>לחץ <span class="ui">Accept front view as artwork…</span> ואז <span class="ui">Apply edit</span>. המבט הקדמי הנוכחי הופך ליצירה המאושרת החדשה, והטיוטה חוזרת להיות תקינה (אם אין כשלים אחרים).</p></div>
+</div>
+<figure class="narrow"><img src="img/invalid_validation.png" alt=""><figcaption>מקטע <span class="en">Validation</span> נפתח אוטומטית עם הכשל וההסבר, ומקטע <span class="en">Edit #1</span> מציג כמה פיקסלים השתנו</figcaption></figure>
+<h4>חשוב לדעת</h4>
+<ul>
+  <li>האישור נרשם בהיסטוריה כעריכה רגילה (<span class="en">accept_artwork</span>), וגם אותו אפשר לבטל.</li>
+  <li>המקור לא נשכח: בשורה <span class="en">Deviation from source artwork</span> רואים בכל רגע כמה פיקסלים שונים מהתמונה המקורית, ואם השינויים כבר אושרו (<span class="en">accepted visible changes</span>) או לא.</li>
+  <li>האישור ייכשל אם יש פיקסלים ביצירה שאין מאחוריהם חומר באף שכבה (חור שעובר דרך כל הערימה). במקרה כזה צריך קודם להוסיף חומר.</li>
+  <li>השתמש בו רק לשינוי שאתה רוצה לראות בהדפסה.</li>
+</ul>
+
+<!-- ============================================================ 8 -->
+<h2>8. בדיקות תקינות ומה המשמעות של כל כשל</h2>
+<p>מקטע <span class="en">Validation</span> מציג את תוצאות הבודקים המאושרים. בשורת הכותרת: <span class="badge b-ok">REVIEWED_VALID</span> (תקין, אפשר לייצא) או <span class="badge b-bad">DRAFT_INVALID</span> (לא ניתן לייצא עד תיקון), וסיכום של שורה אחת.</p>
+<table>
+  <tr><th style="width:32%">שורה</th><th>משמעות</th></tr>
+  <tr><td><span class="en">Front view vs reviewed artwork</span></td><td><span class="en">identical</span> = המבט הקדמי זהה ליצירה המאושרת; אחרת מספר הפיקסלים השונים.</td></tr>
+  <tr><td><span class="en">Deviation from source artwork</span></td><td>כמה פיקסלים שונים מהתמונה המקורית (אחרי שינויים מאושרים).</td></tr>
+  <tr><td><span class="en">Floating islands</span></td><td>מספר האיים הצפים. חייב להיות <span class="en">0</span>.</td></tr>
+  <tr><td><span class="en">Repeated colors</span></td><td>צבעים שמופיעים ביותר משכבה אחת (מותר; לידיעה).</td></tr>
+</table>
+<h3>בדיקות לכל שכבה (<span class="en">Per-sheet checks</span>)</h3>
+<table>
+  <tr><th style="width:26%">עמודה</th><th>מה נבדק</th><th style="width:30%">אם נכשל</th></tr>
+  <tr><td><span class="en">4-connected</span></td><td>השכבה היא חתיכה אחת מחוברת.</td><td>גשר (<span class="ui">Bridge</span>) או מחק את החלק המנותק.</td></tr>
+  <tr><td><span class="en">Width ≥ 1.2 mm</span></td><td>כל חומר נושא רחב לפחות <span class="en">1.2 mm</span>.</td><td>הוסף חומר או הרחב את האזור הצר.</td></tr>
+  <tr><td><span class="en">Perimeter</span></td><td>השוליים המשותפים שלמים.</td><td>אל תחתוך לתוך פס השוליים.</td></tr>
+  <tr><td><span class="en">Visible ⊂ material</span></td><td>כל מה שנראה מהשכבה באמת קיים בה.</td><td>בטל את העריכה האחרונה.</td></tr>
+  <tr><td><span class="en">Islands</span></td><td>מספר האיים בשכבה.</td><td><span class="ui">Locate</span>, ואז <span class="ui">Remove…</span> או גשר.</td></tr>
+  <tr><td><span class="en">Exact geometry</span></td><td>בדיקות הגאומטריה הווקטורית (בשכבות שנערכו וקטורית); <span class="en">raster</span> = שכבת פיקסלים.</td><td>בטל או תקן את העריכה הווקטורית.</td></tr>
+</table>
+<p>כשיש איים מופיעה רשימה עם <span class="ui">Locate</span> (מסמן את המקום על הבמה) ו־<span class="ui">Remove…</span> (מכין עריכת מחיקה לאישור). בכל כשל מופיע גם הסבר מה לעשות.</p>
+<h3>סוגי שינוי של העריכה האחרונה</h3>
+<table>
+  <tr><th style="width:30%">סוג</th><th>משמעות</th></tr>
+  <tr><td><span class="badge b-bad">Visible change</span></td><td>המבט הקדמי השתנה. אם זה מכוון, אשר (פרק 7); אחרת בטל.</td></tr>
+  <tr><td><span class="badge b-warn">Visible sub-pixel change</span></td><td>גאומטריה מדויקת השתנתה במקום נראה, מתחת לרזולוציית הרשת.</td></tr>
+  <tr><td><span class="badge b-n">Artwork reference updated</span></td><td>היצירה המאושרת עודכנה למבט הנוכחי.</td></tr>
+  <tr><td><span class="badge b-ok">Hidden change only</span></td><td>חומר השתנה מאחורי שכבות אחרות; המבט הקדמי זהה.</td></tr>
+  <tr><td><span class="badge b-ok">Physical parameters</span></td><td>צבע, עובי או שוליים מוגבהים השתנו.</td></tr>
+  <tr><td><span class="badge b-n">No change</span></td><td>העריכה לא שינתה כלום.</td></tr>
+</table>
+
+<!-- ============================================================ 9 -->
+<h2>9. היסטוריה, ביטול ושמירה</h2>
+<div class="two">
+  <div>
+    <p><b>שמירה:</b> אין כפתור "שמור", כי כל עריכה נשמרת לדיסק מיד יחד עם תוצאת הבדיקה שלה. גם טיוטות לא תקינות נשמרות כדי שתוכל לתקן אותן, אבל אי אפשר לייצא אותן. פרויקט נפתח מחדש בדיוק כפי שהיה גם אחרי הפעלה מחדש.</p>
+    <p><b><span class="ui">Edit history</span>:</b> רשימת העריכות מהחדשה לישנה, עם סוג השינוי ותג <span class="badge b-bad">invalid</span> לעריכה שנכשלה בבדיקות.</p>
+  </div>
+  <figure class="nobreak"><img src="img/invalid_history.png" alt="" style="max-width:70%"></figure>
+</div>
+<table>
+  <tr><th style="width:28%">פעולה</th><th>מה היא עושה</th></tr>
+  <tr><td><span class="ui">↶ Undo last edit</span></td><td>מבטל את העריכה האחרונה.</td></tr>
+  <tr><td><span class="ui">Revert here</span></td><td>שומר את העריכות 1 עד העריכה הזו ומבטל את כל מה שאחריה.</td></tr>
+  <tr><td><span class="ui">Revert to base</span></td><td>חוזר להצעה המקורית ללא עריכות.</td></tr>
+  <tr><td><span class="ui">Verify save/reload</span></td><td>מריץ מחדש את כל העריכות מההצעה המקורית ומשווה לשמור. הצלחה: <span class="en">✓ Reloading and replaying all N edits reproduces the saved geometry exactly</span>.</td></tr>
+  <tr><td><span class="ui">Reload from disk</span></td><td>(ב־<span class="en">Advanced</span>) טוען מחדש את מצב הפרויקט מהדיסק. שימושי אם מופיע באנר שהפרויקט השתנה מחוץ לתצוגה.</td></tr>
+</table>
+<p>ביטול וחזרה מחשבים מחדש את כל העריכות מההתחלה, ולכן הם יכולים לקחת כמה שניות. אחרי כל פעולה כזו המקטע <span class="en">Last action</span> מציג למשל <span class="en">undo: 3 → 2 edits</span>.</p>
+
+<!-- ============================================================ 10 -->
+<h2>10. שלב 3 – הערכת יכולת הדפסה (<span class="en">Printability</span>)</h2>
+<figure><img src="img/printability_form.png" alt=""><figcaption>הטופס של הלשונית, עם בחירת ה־<span class="en">Preset</span> ושדות המדפסת</figcaption></figure>
+<p>הלשונית מודדת כל פתח, חריץ, רווח וחומר דק בגאומטריית הייצוא המדויקת של הטיוטה הנוכחית מול פרמטרי המדפסת, ובודקת גם נפח הדפסה ועיגול לגובה שכבת ההדפסה. <b>היא לא משנה שום גאומטריה</b>, אלא רק מדווחת. ההערכה רצה גם על טיוטה לא תקינה, אבל ערכת ההדפסה תסרב לה.</p>
+<h3>שדות המדפסת (<span class="en">Printer / process</span>)</h3>
+<table>
+  <tr><th style="width:30%">שדה</th><th style="width:13%">ברירת מחדל</th><th>משמעות</th></tr>
+  <tr><td><span class="en">Nozzle Ø (mm)</span></td><td><span class="en">0.4</span></td><td>קוטר הנחיר. פתח צר ממנו מסווג <span class="en">UNSUPPORTED</span>.</td></tr>
+  <tr><td><span class="en">Line width (mm)</span></td><td><span class="en">0.42</span></td><td>רוחב קו מודפס. חומר צר ממנו מסווג <span class="en">UNSUPPORTED</span>.</td></tr>
+  <tr><td><span class="en">Layer height (mm)</span></td><td><span class="en">0.2</span></td><td>גובה שכבת הדפסה. עובי שאינו כפולה שלו מדווח כ־<span class="en">INFO</span> (תוכנת החיתוך תעגל אותו).</td></tr>
+  <tr><td><span class="en">First layer (mm)</span></td><td><span class="en">0.2</span></td><td>גובה שכבת ההדפסה הראשונה.</td></tr>
+  <tr><td><span class="en">Min opening (mm)</span></td><td><span class="en">0.8</span></td><td>פתח צר מזה עלול להיסגר בהדפסה (<span class="en">RISK</span>). חייב להיות לפחות קוטר הנחיר.</td></tr>
+  <tr><td><span class="en">Min material width (mm)</span></td><td><span class="en">0.84</span></td><td>חומר צר מזה עלול להודפס גרוע (<span class="en">RISK</span>). חייב להיות לפחות רוחב הקו.</td></tr>
+  <tr><td><span class="en">Bed X / Bed Y / Max Z (mm)</span></td><td><span class="en">256</span></td><td>נפח ההדפסה של המדפסת; גיליון גדול מדי מדווח.</td></tr>
+  <tr><td><span class="en">Density (g/cm³)</span></td><td><span class="en">1.24</span></td><td>צפיפות הפילמנט, להערכת משקל (<span class="en">1.24</span> ≈ <span class="en">PLA</span>).</td></tr>
+</table>
+<div class="box warn"><p>הערכים המובנים הם <b>הנחה כללית</b> לנחיר <span class="en">0.4 mm</span> ולא פרופיל מדוד, ולכן מוצג התג <span class="badge b-warn">assumption</span>. כדאי להזין את ערכי המדפסת שלך. שינוי של שדה כלשהו מסמן את הערכים כ־<span class="en">user-entered</span> ומוסיף <span class="en">_custom</span> לשם.</p></div>
+<h3>תוצאות</h3>
+<figure><img src="img/printability_result.png" alt=""><figcaption>תוצאה עם סיכון אחד וכפתור <span class="en">Locate</span></figcaption></figure>
+<table>
+  <tr><th style="width:24%">דרגה</th><th>משמעות</th></tr>
+  <tr><td><span class="badge b-bad">UNSUPPORTED</span></td><td>כמעט בוודאות לא יודפס (צר מהנחיר או מקו אחד, או גדול מנפח המדפסת).</td></tr>
+  <tr><td><span class="badge b-warn">RISK</span></td><td>עלול להיכשל (פתח צר מ־<span class="en">Min opening</span>, חומר צר מ־<span class="en">Min material width</span>).</td></tr>
+  <tr><td><span class="badge b-n">INFO</span></td><td>מידע בלבד, למשל בעיה שמוסתרת מאחורי שכבות קדמיות ולכן לא תיראה.</td></tr>
+</table>
+<p>בטבלה: השכבה, סוג הבעיה, הרוחב שנמדד, השטח הנראה, המיקום במ״מ והערה. <span class="ui">Locate</span> מעביר למסך העריכה ומסמן את המקום. מתחת מוצגות <b>מפות</b> לכל שכבה (כתום = סיכון, אדום = לא נתמך). אחרי עריכה התוצאה מסומנת <span class="badge b-warn">out of date</span> עד שמריצים שוב.</p>
+
+<!-- ============================================================ 11 -->
+<h2>11. כשמשהו לא מודפס: גודל פיזי, תיקון ידני ורזולוציה</h2>
+<p>הפרק הזה מתאר מה עושים כשההצעה נכשלה (<span class="badge b-warn">Needs your decision</span>), או כשהערכת יכולת ההדפסה מצאה פרטים <span class="badge b-bad">UNSUPPORTED</span> או <span class="badge b-warn">RISK</span>. יש שלוש דרכים, לפי סדר העדיפות:</p>
+<ol>
+  <li><b>גודל פיזי (<span class="en">Physical size</span>)</b> – גיליון גדול יותר מרחיב כל פתח, חריץ ורצועת חומר באותו יחס.</li>
+  <li><b>תיקון ידני במסך העריכה</b> – לפרטים שנשארים גם אחרי הגדלה.</li>
+  <li><b>רזולוציית עיבוד (<span class="en">Upscale &amp; Retry</span>)</b> – רק אחרי הצעה שנכשלה, ורק כשהתצוגה המקדימה מראה שזה באמת משנה משהו.</li>
+</ol>
+<div class="box warn"><p><b>שום דבר לא משתנה אוטומטית.</b> הגודל משתנה רק אחרי שאתה מאשר אותו, וכל שינוי נראה ביצירה דורש אישור נפרד. תמונת המקור לעולם לא נערכת.</p></div>
+<div class="steps"><div><b>1</b>בדיקת גדלים</div><div><b>2</b>תצוגה מקדימה</div><div><b>3</b>אישור</div><div><b>4</b>תכנון מחדש ומדידה</div></div>
+
+<h3>הלוח <span class="en">Physical size</span> (בלשונית <span class="en">Import &amp; proposal</span>)</h3>
+<p>כל ספי ההדפסה נמדדים במילימטרים: רוחב המבנה של המתכנן (<span class="en">1.2 mm</span>), קוטר הנחיר, רוחב הקו, הפתח המינימלי ורוחב החומר המינימלי. כשמגדילים את הגיליון פי <span class="en">f</span>, כל פרט מתרחב פי <span class="en">f</span>, ולכן חלק מהבעיות נעלמות בגודל לבד. עובי השכבות לא משתנה.</p>
+<ul>
+  <li><b>מדפסת ותהליך:</b> אותו טופס כמו בלשונית <span class="en">Printability</span> (פרק 10).</li>
+  <li><b><span class="en">Usable area of</span>:</b> מיטת ההדפסה של התהליך, או מדפסת <span class="en">Bambu</span>. במדפסת <span class="en">Bambu</span> מחושב הריבוע הגדול ביותר שנכנס לשטח ההדפסה בלי אזורי ההחרגה, עם מרווח של <span class="en">1 mm</span>. זה הגודל המרבי שיוצע.</li>
+  <li><span class="ui">Check printability at larger sizes</span> מודד את הבעיות הנוכחיות. אם יש סקירה פתוחה הוא מודד את הטיוטה, ואחרת את המועמד הנבחר. אחר כך הוא בונה טבלה של מספר הבעיות <b>הצפוי</b> בכל גודל שבו משהו משתנה.</li>
+  <li><span class="badge b-ok">smallest useful</span> הוא הגודל הקטן ביותר (במ״מ שלמים) שמנקה את מספר ה־<span class="en">UNSUPPORTED</span> הגדול ביותר שאפשר לנקות בתוך גבולות המדפסת. <span class="badge b-n">fewest risks</span> הוא גודל נוסף שמוריד עוד סיכונים, אם הוא שונה מהראשון.</li>
+</ul>
+<figure><img src="img/resize_panel.png" alt=""><figcaption>הלוח אחרי הבדיקה: טבלת הגדלים, כל העמודות מסומנות <span class="en">predicted</span>, והגודל המומלץ <span class="en">72 mm</span> (דוגמת הסירה, גיליון של <span class="en">60 mm</span>)</figcaption></figure>
+<div class="box bad"><h4>תחזית אינה תוצאה</h4><p>התחזית רק מכפילה כל רוחב שנמדד ביחס ההגדלה. בגודל החדש המתכנן מתכנן מחדש: התאים ורוחב המבנה נמדדים במ״מ, וגם עיבוד התמונה עשוי לשמור פרטים שבגודל הקטן אוחדו. לכן התוצאה בפועל יכולה להיות שונה מהתחזית, לטובה או לרעה. למשל, בדוגמת הסירה נחזו <span class="en">0</span> סיכונים ונמדדו <span class="en">2</span>. רק המדידה שאחרי התכנון מחדש קובעת, וגם היא הערכה של קבצים ולא הדפסה.</p></div>
+
+<h3>תצוגה מקדימה של גודל</h3>
+<p>מקלידים גודל, בדרך כלל המומלץ, ולוחצים <span class="ui">Preview this size</span>. התוכנה מעבדת שוב את התמונה בגודל החדש, בלי לתכנן שכבות, ומציגה:</p>
+<ul>
+  <li><b>מידות נוכחיות מול מוצעות:</b> גיליון, יצירה, פס היקפי ועובי.</li>
+  <li><b><span class="en">Dimensions and boundaries</span>:</b> תשע בדיקות. הגודל גדול מהנוכחי ונכנס למדפסת; הפתח והפס ההיקפי גדלו באותו יחס; אותם פיקסלים בדיוק; מיקום היצירה ביחס לגיליון לא זז; יחס הצדדים נשמר; היצירה כולה בתוך הפתח; קו המתאר זהה. אם בדיקה נכשלת, אין אפשרות להמשיך.</li>
+  <li><b><span class="en">Printability — prediction</span>:</b> מה צפוי להשתפר ומה צפוי להישאר, עם מיקום לכל פרט. גם כאן מדובר בתחזית בלבד.</li>
+  <li><b><span class="en">Artwork fidelity</span>:</b> השוואה בין היעד הנוכחי ליעד בגודל החדש. כל שינוי נראה מוצג בשלוש תמונות: נוכחי | מקור | חדש.</li>
+</ul>
+<p>פרטים קטנים כמו נקודות אור בעיניים נשמרים כברירת מחדל ולא נמחקים בשקט. אם בגודל החדש עיבוד התמונה מחליט אחרת, השינוי מופיע ברשימה וצריך לאשר אותו.</p>
+<figure><img src="img/resize_preview.png" alt=""><figcaption>תצוגה מקדימה של <span class="en">60 → 72 mm</span>: מידות, בדיקות, תחזית, השוואת יצירה ותיבות האישור</figcaption></figure>
+
+<h3>אישור ותכנון מחדש</h3>
+<ul>
+  <li>הכפתור <span class="ui">Resize to … mm &amp; retry</span> פעיל רק אחרי שמסמנים <span class="ui">I approve changing the sheet from … to …</span>. אם יש שינויים נראים ביצירה, צריך לסמן גם את אישורם.</li>
+  <li>התכנון מחדש נעשה באותו פרויקט, עם אותו מתכנן ואותם ספים. כשצריך, המתכנן משתמש גם בפיצול התאים המקומי. התכנון נכתב לתיקייה זמנית, ורק בסופו מחליף את ההצעה הקיימת.</li>
+  <li>לפני ההחלפה נבדק שהיצירה שתוכננה <b>זהה</b> ליצירה שאישרת בתצוגה המקדימה. אם לא, הפעולה נדחית ושום דבר לא משתנה.</li>
+  <li>הניסיון הקודם נשמר בארכיון: ההצעה, הסקירה עם העריכות שלה, הערכת ההדפסה, הבדיקה והתצוגה המקדימה. ערכות הדפסה קיימות נשארות ברשימה ומסומנות כלא מעודכנות. הגדרות הייבוא המקוריות ותמונת המקור לא משתנות.</li>
+  <li>עריכות של סקירה קיימת <b>לא</b> מועברות לגודל החדש. הן שמורות בארכיון, ומתחילים סקירה חדשה.</li>
+</ul>
+
+<h3>התוצאה אחרי התכנון מחדש</h3>
+<p>אחרי התכנון מחדש מוצגת טבלה עם שלוש שורות, כל אחת עם סימון ברור:</p>
+<ul>
+  <li><span class="badge b-n">measured</span> – הבעיות שנמדדו לפני ההגדלה.</li>
+  <li><span class="badge b-n">estimate, not a result</span> – התחזית.</li>
+  <li><span class="badge b-ok">measured result</span> – מה שנמדד בפועל על השכבות החדשות.</li>
+</ul>
+<p>אם נמדדו יותר פרטים <span class="en">UNSUPPORTED</span> ממה שנחזה, מופיעה אזהרה.</p>
+<figure><img src="img/resize_after.png" alt=""><figcaption>תוצאה אחרי הגדלה מ־<span class="en">60</span> ל־<span class="en">64 mm</span>, עם תהליך לדוגמה של נחיר <span class="en">1.0 mm</span> ומיטה של <span class="en">64 mm</span>: נשארו 9 פרטים לא נתמכים, עם שכבה ומיקום לכל אחד</figcaption></figure>
+
+<h3>פרטים שנשארו <span class="en">UNSUPPORTED</span>: תיקון ידני</h3>
+<p>לכל פרט שנשאר מוצגים סוגו, רוחבו, השכבה והמיקום במ״מ. בנוסף יש <b>מפות</b> לכל שכבה: אדום מסמן פרט לא נתמך, כתום מסמן סיכון. הדרך לתקן:</p>
+<ol>
+  <li>לוחצים <span class="ui">Review this candidate</span> כדי לפתוח סקירה של המועמד שתוכנן מחדש. מעכשיו ליד כל פרט מופיע כפתור <span class="ui">Locate</span>.</li>
+  <li><span class="ui">Locate</span> פותח את מסך העריכה על השכבה הנכונה ומסמן את המקום.</li>
+  <li>מרחיבים את הפתח עם <span class="ui">Cut slot</span> או <span class="ui">Cut rectangle</span>, או סוגרים אותו עם <span class="ui">Fill cutout</span>. כל עריכה נבדקת מחדש. אם היא משנה את המבט הקדמי, צריך לאשר אותה עם <span class="ui">Accept front view as artwork</span> (פרק 7).</li>
+  <li>מריצים שוב את הערכת ההדפסה (פרק 10).</li>
+</ol>
+<figure><img src="img/resize_locate.png" alt=""><figcaption>אחרי פתיחת הסקירה: כפתור <span class="en">Locate</span> ליד כל פרט, והוראות התיקון</figcaption></figure>
+<figure class="narrow"><img src="img/resize_locate_editor.png" alt="" style="max-width:55%"><figcaption><span class="en">Locate</span> פותח את השכבה במסך העריכה ומסמן את הפתח</figcaption></figure>
+
+<h3>כשהתכנון עצמו נכשל: תכנון ניסיון</h3>
+<p>יש כשלים שלא אפשר לחזות לפי רוחב, למשל כשהחיפוש מגיע למגבלה של <span class="en">24</span> שכבות. במקרה כזה מופיע הכפתור <span class="ui">Find the smallest size that plans</span>. התוכנה מתכננת בפועל בכמה גדלים, בלי קבצי <span class="en">CAD</span> ועם ציון חיפוש אחד:</p>
+<ul>
+  <li>קודם הגודל הגדול ביותר שנכנס למדפסת.</li>
+  <li>אם הוא מצליח, היא מצמצמת בחיפוש בינארי עד <span class="en">10 mm</span>.</li>
+  <li>אם גם הגדול ביותר נכשל, המסקנה היא <b>שהגדלה לבדה לא תפתור</b> את הבעיה.</li>
+</ul>
+<p>כל ניסיון לוקח כמה דקות.</p>
+<figure><img src="img/resize_trial.png" alt=""><figcaption>דוגמה מתיקיית הבדיקות (צוללת התמנון): גם ב־<span class="en">236 mm</span> החיפוש מגיע למגבלת השכבות, ולכן לא מוצע גודל</figcaption></figure>
+
+<h3><span class="en">Upscale &amp; Retry</span>: רזולוציית עיבוד, לא גודל פיזי</h3>
+<p>האפשרות הזאת מופיעה רק אחרי הצעה שנכשלה. היא מעבדת את התמונה עם פי <span class="en">2</span> או פי <span class="en">4</span> יותר פיקסלים לכל מ״מ. הגודל הפיזי, הפתח, הפס ההיקפי והספים לא משתנים, ואין הגדלה בבינה מלאכותית.</p>
+<ul>
+  <li>לפני ההרצה מוצגת הערכת זיכרון וזמן, ואפשרות שלא נכנסת בזיכרון הפנוי נחסמת.</li>
+  <li>אם התצוגה המקדימה לא מראה שום שינוי נראה ביצירה, יוצג <span class="badge b-n">NO_DEMONSTRATED_BENEFIT</span> ולא יוצע ניסיון חוזר.</li>
+  <li>רזולוציה גבוהה יותר לא פותרת מגבלות פיזיות, כלומר פתחים צרים או איים שלא ניתן לתמוך בהם. במקרים כאלה עדיף לנסות קודם גודל פיזי.</li>
+</ul>
+<figure><img src="img/upscale_panel.png" alt=""><figcaption>הלוח <span class="en">Upscale &amp; Retry</span>, עם הערכת זיכרון לכל אפשרות</figcaption></figure>
+
+<h3>התוכנית המאושרת: <span class="en">Accept this plan</span> ו־<span class="en">Restore accepted plan</span></h3>
+<p>בלשונית <span class="en">Plan</span>, בלוח <span class="ui">Previous attempts</span>, אפשר לשמור עותק אחד של התוכנית הנוכחית ולחזור אליו אחר כך בלי לתכנן מחדש.</p>
+<ul>
+  <li><b><span class="ui">Accept this plan</span></b> שומר עותק של התוכנית כפי שהיא עכשיו: היצירה שתוכננה והיסטוריית העריכות שלה, כל המועמדים והמועמד הנבחר, הסקירה (מסכות השכבות, העריכות וההרחבה של פתחים), סקירות שמורות של מועמדים אחרים, החלטות הבעיות, וגודל הגיליון ורזולוציית העיבוד. ליד הכפתור מוצג מצב הבדיקה של התוכנית הנוכחית.</li>
+  <li><b><span class="ui">Restore accepted plan</span></b> מחזיר את התוכנית המאושרת בדיוק כפי שנשמרה, בלי להריץ תכנון. התוכנית הנוכחית (ההצעה, הסקירה ועריכות יצירה שלא תוכננו) מוחלפת, ולפני כן מופיעה שאלת אישור שמפרטת מה יוחלף. העותק המאושר נשאר, ואפשר לשחזר אותו שוב.</li>
+  <li><b>רק תוכנית מאושרת אחת נשמרת.</b> אישור נוסף מחליף את העותק הקודם. הניסויים שאחרי האישור (עריכות יצירה, <span class="en">Plan sheets from this artwork</span>, <span class="en">Resize &amp; retry</span>, <span class="en">Upscale &amp; Retry</span>) אף פעם לא משנים אותו.</li>
+  <li><b>ניסויים חדשים לא מצטברים.</b> כשתכנון חדש מצליח, התוכנית שהוחלפה נמחקת אם היא לא התוכנית המאושרת, ולא נוספת שורה ל־<span class="ui">Previous attempts</span>. לפני כל תכנון מחדש מופיעה אזהרה אם התוכנית הנוכחית לא תוכל לחזור, עם הכפתור <span class="ui">Accept this plan</span>.</li>
+  <li><b>ניסיונות ישנים לא נוגעים בהם.</b> ניסיונות שנשמרו בגרסאות קודמות (<code>attempts\attempt_NN_…</code>) נשארים בתיקייה ובטבלה בדיוק כפי שהיו. ערכות הדפסה ותמונת המקור לא משתנות באישור או בשחזור.</li>
+</ul>
+<p>האישור לא אפשרי כשיש שינויים לא שמורים ביצירה, או כשהיצירה נערכה אחרי שהשכבות תוכננו. מותר לאשר תוכנית שהבדיקה שלה נכשלה או הזהירה; המצב מוצג בבירור.</p>
+<div class="box warn"><p><b>אישור תוכנית לא מבטיח שהיא תודפס.</b> הוא רק שומר נקודה לחזור אליה. מצב ההדפסה הפיזית נשאר <span class="badge b-out">NOT VERIFIED</span> עד הדפסת ניסיון.</p></div>
+<figure><img src="img/accepted_plan.png" alt=""><figcaption>התוכנית המאושרת בטבלה, אחרי שהתוכנית הנוכחית שונתה: <span class="en">Accept this plan</span> ו־<span class="en">Restore accepted plan</span></figcaption></figure>
+<p>העותק נשמר בתיקיית הפרויקט תחת <code>attempts\accepted</code> ותופס בערך את גודל ההצעה והסקירה (מכמה מגה־בייט ועד כמה מאות בפרויקטים גדולים). אישור ושחזור לוקחים מכמה שניות ועד כחצי דקה, כי כל קובץ נבדק אחרי ההעתקה.</p>
+<div class="box warn"><p>גם אחרי הגדלה ותיקון, מצב ההדפסה הפיזית נשאר <span class="badge b-out">NOT VERIFIED</span>. בדיקה גאומטרית תקינה לא מבטיחה הדפסה מוצלחת. רק הדפסת ניסיון מאמתת.</p></div>
+
+<!-- ============================================================ 12 -->
+<h2>12. צביעה מחדש של אזורים ביצירה (<span class="en">Artwork colors</span>)</h2>
+<p>הלוח <span class="ui">Artwork colors</span> משנה צבעים ביצירה השטוחה המעובדת – היעד שהשכבות צריכות לשחזר – ולא בשכבה פיזית. דוגמאות: איחוד שני גוונים שונים של עור, שינוי צבע של שרשרת, או שינוי רגל אחת בלי השנייה. תמונת המקור לעולם לא משתנה.</p>
+<div class="box warn"><p><b>עריכת יצירה, לא עריכת שכבה.</b> שינוי צבע לא משנה אף שכבה. השכבות הקיימות נבדקו מול היצירה הקודמת בלבד, ולכן כל עוד היצירה שונה ממה שתוכנן, כרטיס <span class="ui">Geometry / CAD</span> מציג <span class="ui">Artwork edited — sheets not re-planned</span> וייצוא ערכת הדפסה חסום. השכבות מתעדכנות רק כשבוחרים <span class="ui">Plan sheets from this artwork</span>.</p></div>
+<div class="steps"><div><b>1</b>בחירת אזור</div><div><b>2</b>בחירת צבע ותצוגה מקדימה</div><div><b>3</b><span class="en">Apply</span></div><div><b>4</b><span class="en">Plan sheets from this artwork</span></div></div>
+
+<h3>איפה הלוח נמצא</h3>
+<ul>
+  <li><b>לפני תכנון:</b> בייבוא סמן <span class="ui">Edit artwork colors before planning</span>. התוכנה מכינה רק את היצירה השטוחה (<span class="badge b-n">Artwork prepared · not planned yet</span>) ולא מתכננת שכבות עד שתבחר.</li>
+  <li><b>אחרי הצעה שנכשלה או הצליחה:</b> בלשונית <span class="en">Import &amp; proposal</span>, מתחת להצעה.</li>
+  <li><b>בזמן סקירה:</b> בלשונית <span class="en">Review &amp; edit</span>, מתחת ללוח <span class="ui">Validation</span>.</li>
+</ul>
+<figure><img src="img/art_panel.png" alt=""><figcaption>הלוח <span class="en">Artwork colors</span>: היצירה, כלי הבחירה, הפלטה הנוכחית והיסטוריית העריכות</figcaption></figure>
+
+<h3>בחירת אזור</h3>
+<p>לחיצה על היצירה בוחרת <b>אזור מחובר אחד</b> בצבע שעליו לחצת – לא כל המקומות שיש בהם אותו צבע. אזור הוא קבוצת פיקסלים בצבע זהה שנוגעים זה בזה בצלע (לא רק בפינה). האזור הנבחר מוקף בקו סגול ושאר היצירה מעומעמת; בצד מוצגים הצבע, מספר הפיקסלים, השטח ב־<span class="en">mm²</span> וכמה אזורים יש בצבע הזה.</p>
+<figure><img src="img/art_selected.png" alt=""><figcaption>חלון אחד בסירה נבחר; שני החלונות האחרים, באותו צבע בדיוק, לא נבחרו</figcaption></figure>
+<div class="box"><p><b>חלק אחד מתוך אזור מחובר (<span class="ui">Limit box</span>).</b> כשאזור אחד כולל שני חלקים מחוברים (למשל שתי רגלי מכנסיים שמתחברות למעלה), בחר <span class="ui">Limit box</span>, גרור מלבן סביב החלק הרצוי ואז לחץ בתוכו. הבחירה נשארת בתוך המלבן, והצד מראה כמה פיקסלים מתוך האזור כולו נבחרו. <span class="ui">Clear box</span> מבטל את המלבן.</p></div>
+<figure><img src="img/art_box.png" alt=""><figcaption>הים הוא אזור אחד; עם <span class="en">Limit box</span> נבחר רק החלק שבתוך המלבן הכחול</figcaption></figure>
+
+<h3>בחירת הצבע החדש</h3>
+<ul>
+  <li><b>צבע מהפלטה:</b> לחיצה על אחד הריבועים תחת <span class="ui">New color</span>. לא מוסיף פילמנט.</li>
+  <li><b>בורר צבעים:</b> בחר צבע ולחץ <span class="ui">Use picker color</span>. צבע שאינו בפלטה מוסיף צבע (ופילמנט).</li>
+  <li><b>טפטפת:</b> <span class="ui">Eyedropper…</span> ואז לחיצה על אזור אחר ביצירה – נלקח הצבע המדויק שלו. נקודת הדגימה מסומנת בעיגול ירוק.</li>
+</ul>
+<p>צבע המסגרת (הריפוד מסביב ליצירה, שלעולם לא נראה) אסור.</p>
+
+<h3>תצוגה מקדימה, <span class="en">Apply</span> ו־<span class="en">Cancel</span></h3>
+<p>לפני ששום דבר נשמר מוצגים: לפני | אחרי, מוגדל סביב האזור; מעבר בין <span class="ui">Selection</span> ל־<span class="ui">After</span> על היצירה המלאה; גודל הפלטה לפני ← אחרי; מספר האזורים של שני הצבעים; והאם האזור מתמזג עם אזור שכן בצבע החדש (<span class="ui">Merge</span>). <span class="ui">Apply to artwork</span> שומר; <span class="ui">Cancel</span> סוגר בלי לשמור. רק שינוי שהוצג בתצוגה מקדימה על היצירה הנוכחית יכול להישמר.</p>
+<figure><img src="img/art_preview.png" alt=""><figcaption>תצוגה מקדימה: החלון הנבחר יקבל את צבע השמש; הפלטה נשארת חמישה צבעים</figcaption></figure>
+<div class="box"><p><b>מיזוג אזורים:</b> אם צובעים אזור בצבע של אזור שנוגע בו, שניהם הופכים לאזור אחד, ואם הצבע הישן נעלם לגמרי הפלטה קטנה. <b>פחות צבעים לא מבטיח פחות שכבות</b>: מספר השכבות נקבע רק בתכנון, והוא יכול להישאר זהה או אפילו לגדול.</p></div>
+
+<h3><span class="en">Plan sheets from this artwork</span> – תכנון השכבות מהיצירה הערוכה</h3>
+<p>מיד אחרי <span class="ui">Apply</span> מופיעה הודעה ירוקה עם הכפתור <span class="ui">Plan sheets from this artwork</span>, במקום שבו היה כפתור האישור. אפשר להמשיך לערוך ולבחור <span class="ui">Plan sheets from this artwork</span> בסוף. הכפתור מריץ את אותה הצעה אוטומטית (אותו מתכנן ואותן בדיקות) על היצירה הערוכה. שום תכנון לא מתחיל בלי הלחיצה הזאת.</p>
+<figure class="narrow"><img src="img/art_try_again.png" alt=""><figcaption>מיד אחרי השמירה: <span class="en">Plan sheets from this artwork</span></figcaption></figure>
+<ul>
+  <li>התוכנית הקודמת (הצעה, סקירה, הערכה) מוחלפת ולא נשמרת, אלא אם היא התוכנית המאושרת. כדי לחזור אליה אחר כך, לחץ קודם <span class="ui">Accept this plan</span> (ראה „התוכנית המאושרת” בפרק 11).</li>
+  <li>אחרי התכנון מוצגת טבלה עם גודל הפלטה ומספר השכבות שנמדד, לפני ואחרי.</li>
+  <li>היסטוריית העריכות עוברת עם ההצעה החדשה (<code>proposal/artwork_edits/</code>), וההצעה מסומנת בדגל <span class="en">ARTWORK_EDITED</span>.</li>
+</ul>
+<figure><img src="img/art_check.png" alt=""><figcaption>תוצאה אחרי <span class="en">Plan sheets from this artwork</span>: פלטה ושכבות שנמדדו, לפני ואחרי</figcaption></figure>
+
+<h3>ביטול, חזרה ושמירה</h3>
+<p>כל עריכה נשמרת מיד בתיקייה <code>artwork/</code> של הפרויקט ונטענת מחדש גם אחרי הפעלה מחדש. <span class="ui">Undo last</span> מבטל את העריכה האחרונה, <span class="ui">Revert here</span> חוזר לעריכה מסוימת, <span class="ui">Revert all</span> מבטל הכול, ו־<span class="ui">Verify save/reload</span> טוען את היומן השמור ומריץ אותו מההתחלה כדי לוודא שהוא משחזר את היצירה השמורה בדיוק. ביטול כל העריכות מסיר את חסימת הייצוא.</p>
+<figure class="narrow"><img src="img/art_history.png" alt=""><figcaption>היסטוריית העריכות: מקור הצבע (פלטה, בורר, טפטפת) לכל עריכה</figcaption></figure>
+
+<h3>גודל פיזי עם צבעים ערוכים</h3>
+<p><span class="en">Physical size</span> (פרק 11) עובד גם כשיש צביעות – לפני <span class="ui">Plan sheets from this artwork</span> וגם אחריו. היצירה הערוכה נשמרת פיקסל אחר פיקסל ומתוכננת בגודל החדש; היא <b>לא</b> נבנית מחדש מתמונת המקור. בתצוגה המקדימה של הגודל מופיעה הודעה כחולה על כך. אישור הגודל עדיין נדרש, הניסיון הקודם נשמר, והיסטוריית העריכות עוברת להצעה החדשה. מגבלה: מכיוון שהיצירה נשמרת כמו שהיא, פרטים מהמקור שגיליון גדול יותר היה יכול לשמור לא מזוהים מחדש.</p>
+
+<h3>מה עדיין לא זמין כשיש צבעים ערוכים</h3>
+<table>
+  <tr><th style="width:30%">פעולה</th><th>למה, ומה אפשר לעשות</th></tr>
+  <tr><td><span class="en">Upscale &amp; Retry</span></td><td>עוברת לרשת פיקסלים עדינה יותר שנבנית מתמונת המקור. הצביעות שמורות כאזורי פיקסלים מדויקים של הרשת הנוכחית, והעברתן לפיקסלים החדשים עוד לא מומשה. הלוח מציג את ההסבר במקום הכפתורים. אפשר לבטל את הצביעות, להשתמש ב־<span class="en">Upscale</span>, ואז לצבוע שוב.</td></tr>
+  <tr><td>הרצה מחדש עם בחירות אחרות ב־<span class="en">Details changed by intake</span></td><td>בונה מחדש את היצירה מהמקור בהגדרות אחרות, והאזורים שנצבעו עלולים לא להתקיים יותר כפי שנרשמו. לפני <span class="ui">Plan sheets from this artwork</span>: בטל את הצביעות, שנה את הבחירות וצבע שוב. אחרי תכנון מיצירה ערוכה: פתח פרויקט חדש מהתמונה.</td></tr>
+</table>
+<p>בשני המקרים הפעולה פשוט חסומה עם הסבר; שום עריכה לא נמחקת בשקט.</p>
+
+<!-- ============================================================ 13 -->
+<h2>13. שלב 4 – ערכת הדפסה (<span class="en">Print kit</span>)</h2>
+<figure><img src="img/kit_form.png" alt=""><figcaption>הלשונית: אותו טופס מדפסת כמו ב־<span class="en">Printability</span>, ומתחתיו <span class="en">Build print kit</span></figcaption></figure>
+<p>לחיצה על <span class="ui">Build print kit</span> (זמינה רק לטיוטה תקינה) מבצעת:</p>
+<ol>
+  <li>ייצוא קובץ <span class="en">STEP</span> וקובץ <span class="en">STL</span> לכל שכבה מהגאומטריה המאושרת (כולל חורים אמיתיים ושוליים מוגבהים אם הוגדרו).</li>
+  <li>פתיחה מחדש של כל קובץ ובדיקה: כל <span class="en">STEP</span> הוא גוף תקין אחד, כל <span class="en">STL</span> הוא חלק אטום אחד, והנפחים תואמים.</li>
+  <li>השוואת שרשרת: יצירה → ערימה מאושרת → גאומטריה מיוצאת → <span class="en">CAD</span> שנפתח מחדש.</li>
+  <li>הרצת הערכת ההדפסה עם הערכים שבטופס.</li>
+  <li>כתיבת מדריך הדפסה והרכבה, מניפסט, סיכומי ביקורת (<span class="en">checksums</span>), תמונות וקובץ <span class="en">zip</span>.</li>
+</ol>
+<figure><img src="img/kit_card.png" alt=""><figcaption>כרטיס הערכה: כפתורי הורדה ובדיקה, שלושה כרטיסי מצב וההשוואות</figcaption></figure>
+<table>
+  <tr><th style="width:28%">פריט בכרטיס</th><th>משמעות</th></tr>
+  <tr><td>שם הערכה</td><td><span class="en">kit_YYYYMMDD_HHMMSS</span>, עם <span class="badge b-n">matches the current draft</span>, או <span class="badge b-warn">out of date</span> אם ערכת אחרי בנייתה.</td></tr>
+  <tr><td><span class="ui">Download kit (.zip)</span></td><td>הורדת כל הקבצים.</td></tr>
+  <tr><td><span class="ui">Guide</span></td><td>מדריך הדפסה והרכבה (קובץ <span class="en">Markdown</span>).</td></tr>
+  <tr><td><span class="ui">print_kit.json</span></td><td>המניפסט: סדר, צבעים, גבהים, מיקומי <span class="en">z</span>, סטטוסים.</td></tr>
+  <tr><td><span class="ui">Verify checksums</span></td><td>בודק שאף קובץ בערכה לא השתנה או חסר.</td></tr>
+  <tr><td><span class="en">CAD (reopened files)</span></td><td><span class="badge b-ok">CAD_VALID</span> אם כל הבדיקות של הקבצים שנפתחו מחדש עברו; אחרת <span class="badge b-bad">CAD_INVALID</span> עם הבעיות.</td></tr>
+  <tr><td><span class="en">FDM estimate</span></td><td>תוצאת ההערכה של הערכה הזו, עם שם תהליך ההדפסה שנבחר.</td></tr>
+  <tr><td><span class="en">Physical</span></td><td>תמיד <span class="badge b-out">NOT VERIFIED</span> עד שתדפיס ותדווח.</td></tr>
+  <tr><td>השוואות</td><td>פיקסלים שונים בין היצירה לערימה ולקבצים שנפתחו מחדש (אמור להיות <span class="en">0</span>), שגיאת נפח מרבית וגובה הערימה.</td></tr>
+  <tr><td><span class="en">3MF</span></td><td>לא נוצר: צריך אימות בתוכנת חיתוך שלא זמין כאן. הסדר והצבעים נמצאים בשמות הקבצים ובמניפסט.</td></tr>
+</table>
+<figure><img src="img/kit_table.png" alt=""><figcaption>טבלת ההרכבה: סדר מהאחור (<span class="en">00</span>), קובץ, צבע, גובה, שוליים מוגבהים, טווח <span class="en">z</span> והערכת פילמנט</figcaption></figure>
+<p>הדפס כל קובץ שטוח, כפי שיוצא. קובץ <span class="en">STL</span> לא נושא צבע, אז הצבע מופיע בשם הקובץ (<span class="en">layer_02_f9c832.stl</span> = צבע <span class="en">#F9C832</span>). הרכב מ־<span class="en">00</span> (אחורית) כלפי מעלה. משקל הפילמנט הוא הערכה לפי הצפיפות שבטופס.</p>
+<figure class="narrow"><img src="img/kit_images.png" alt=""><figcaption>מבט קדמי מה־<span class="en">STL</span> שנפתח מחדש, מבט מפורק מתויג וחתך צד בקנה מידה אמיתי</figcaption></figure>
+
+<!-- ============================================================ 14 -->
+<h2>14. מה זה <span class="en">Preset</span>, ומה ההבדל בין <span class="en">Printability</span> לבין <span class="en">Print kit</span></h2>
+<h3><span class="en">Preset</span></h3>
+<p><span class="ui">Preset</span> הוא רשימה נפתחת בראש הטופס <span class="en">Printer / process</span>. כל פריט בה הוא סט מוכן של עשרת ערכי המדפסת. בחירה בו ממלאת את כל השדות בבת אחת.</p>
+<ul>
+  <li>כרגע יש שני פריטים עם <b>אותם ערכים</b>: <span class="en">built-in default</span> (מובנה בתוכנה) ו־<span class="en">generic_fdm_0.4mm.json</span> (קובץ לדוגמה). שניהם הנחה כללית לנחיר <span class="en">0.4 mm</span>.</li>
+  <li>אפשר לשנות כל שדה ידנית; אז השם מקבל <span class="en">_custom</span> והמקור מסומן כ־<span class="en">user-entered</span>.</li>
+  <li><b>הטופס משותף:</b> שינוי בלשונית <span class="en">Printability</span> מופיע גם בלשונית <span class="en">Print kit</span>, ולהפך.</li>
+  <li><b>מגבלה בגרסה זו:</b> ערכים שהזנת ידנית לא נשמרים אחרי רענון של הדף או הפעלה מחדש; הטופס חוזר לברירת המחדל. בערכה שנבנתה, הערכים שבהם השתמשת נשמרים בקובץ <span class="en">print_kit.json</span>. כדי להוסיף <span class="en">Preset</span> קבוע צריך להעתיק את קובץ ה־<span class="en">JSON</span> לדוגמה עם ערכי המדפסת שלך לתיקייה <code>_internal\fixtures\print_processes</code> שבתיקיית האפליקציה (קובץ עם ערך לא חוקי לא יופיע ברשימה).</li>
+</ul>
+<h3>ההבדל בין הלשוניות</h3>
+<table>
+  <tr><th style="width:22%"></th><th><span class="en">Printability</span> (שלב 3)</th><th><span class="en">Print kit</span> (שלב 4)</th></tr>
+  <tr><td>מטרה</td><td>לבדוק מראש אם יש פרטים שהמדפסת שלך עלולה לא להדפיס</td><td>להפיק את קובצי ההדפסה הסופיים</td></tr>
+  <tr><td>יוצר קובצי הדפסה?</td><td>לא</td><td>כן: <span class="en">STEP</span> + <span class="en">STL</span> לכל שכבה, מדריך, מניפסט, <span class="en">zip</span></td></tr>
+  <tr><td>בודק את קובצי ה־<span class="en">CAD</span>?</td><td>לא</td><td>כן, פותח כל קובץ מחדש ובודק</td></tr>
+  <tr><td>הערכת מדפסת</td><td>כן</td><td>כן, אותה הערכה, כחלק מהערכה</td></tr>
+  <tr><td>טיוטה לא תקינה</td><td>רץ (לעיון)</td><td>מסרב</td></tr>
+  <tr><td>מהירות</td><td>שניות</td><td>מעשרות שניות ועד כמה דקות</td></tr>
+  <tr><td>מתי להשתמש</td><td>תוך כדי עריכה, כדי לשנות ערכים ולראות את ההשפעה במהירות</td><td>כשהטיוטה מוכנה להדפסה</td></tr>
+</table>
+<div class="box"><p><b>זרימה מומלצת:</b> ערוך עד שהטיוטה תקינה ← הרץ <span class="en">Printability</span> עם ערכי המדפסת שלך ← תקן חריצים ופתחים צרים (<span class="ui">Locate</span> ← <span class="ui">Cut slot</span> / <span class="ui">Fill cutout</span>) ← בנה <span class="en">Print kit</span> ← הורד את ה־<span class="en">zip</span> ← הדפס שכבת ניסיון אחת.</p></div>
+
+<!-- ============================================================ 15 -->
+<h2>15. מילון סטטוסים</h2>
+<table>
+  <tr><th style="width:36%">סטטוס</th><th style="width:16%">איפה</th><th>משמעות</th></tr>
+  <tr><td><span class="en">PROPOSAL_READY_FOR_REVIEW</span> / <span class="en">Ready for review</span></td><td>הצעה</td><td>יש מועמד שעבר הכול.</td></tr>
+  <tr><td><span class="en">Needs your decision</span></td><td>הצעה</td><td>אף מועמד לא עבר; לא נעשה שינוי אוטומטי.</td></tr>
+  <tr><td><span class="en">VALID</span> / <span class="en">PLANNING_FAILED</span></td><td>מועמד</td><td>תכנון הצליח / נכשל.</td></tr>
+  <tr><td><span class="en">REVIEWED_VALID</span> / <span class="en">Valid draft</span></td><td>סקירה</td><td>הטיוטה עוברת את כל הבדיקות; אפשר לייצא.</td></tr>
+  <tr><td><span class="en">DRAFT_INVALID</span> / <span class="en">Invalid draft</span></td><td>סקירה</td><td>לפחות כשל אחד; נשמר אבל לא ניתן לייצוא.</td></tr>
+  <tr><td><span class="en">PASS</span> / <span class="en">FAIL</span></td><td>עריכה</td><td>תוצאת הבדיקה אחרי העריכה.</td></tr>
+  <tr><td><span class="en">NO_RISKS_FOUND</span></td><td>הערכה</td><td>לא נמצאו סיכונים לתהליך הזה.</td></tr>
+  <tr><td><span class="en">RISKS_REPORTED</span></td><td>הערכה</td><td>יש לפחות <span class="en">RISK</span> אחד ואין <span class="en">UNSUPPORTED</span>.</td></tr>
+  <tr><td><span class="en">UNSUPPORTED_FEATURES</span></td><td>הערכה</td><td>יש לפחות פרט אחד שלא נתמך.</td></tr>
+  <tr><td><span class="en">CAD_VALID</span> / <span class="en">CAD_INVALID</span></td><td>ערכה</td><td>הקבצים שנפתחו מחדש עברו / לא עברו את הבדיקות.</td></tr>
+  <tr><td><span class="en">NOT VERIFIED</span></td><td>הכול</td><td>אין אימות של הדפסה פיזית.</td></tr>
+  <tr><td><span class="en">out of date</span></td><td>הערכה, ערכה</td><td>הטיוטה השתנתה אחרי שהתוצאה נוצרה.</td></tr>
+  <tr><td><span class="en">READY_TO_RESIZE</span></td><td>גודל פיזי</td><td>התצוגה המקדימה עברה את כל הבדיקות; אפשר לאשר.</td></tr>
+  <tr><td><span class="en">BOUNDARY_CHECK_FAILED</span></td><td>גודל, רזולוציה</td><td>בדיקת מידות או גבולות נכשלה; אין אפשרות להמשיך.</td></tr>
+  <tr><td><span class="en">predicted</span> / <span class="en">estimate, not a result</span></td><td>גודל פיזי</td><td>תחזית בלבד; לא תוצאה ולא התחייבות.</td></tr>
+  <tr><td><span class="en">measured result</span></td><td>גודל פיזי</td><td>נמדד בפועל על השכבות שתוכננו מחדש (עדיין הערכה, לא הדפסה).</td></tr>
+  <tr><td><span class="en">READY_TO_RETRY</span> / <span class="en">NO_DEMONSTRATED_BENEFIT</span></td><td>רזולוציה</td><td>הרזולוציה הגבוהה משנה / לא משנה את היצירה באופן נראה.</td></tr>
+  <tr><td><span class="en">INSUFFICIENT_MEMORY</span></td><td>רזולוציה</td><td>ההערכה גדולה מהזיכרון הפנוי; הפעולה נחסמה.</td></tr>
+  <tr><td><span class="en">ARTWORK_READY_NOT_PLANNED</span> / <span class="en">Artwork prepared · not planned yet</span></td><td>הצעה</td><td>רק היצירה השטוחה הוכנה; עוד לא תוכננו שכבות (פרק 12).</td></tr>
+  <tr><td><span class="en">Artwork edited — sheets not re-planned</span></td><td>כרטיס מצב</td><td>היצירה נצבעה אחרי התכנון; השכבות נבדקו מול היצירה הקודמת בלבד, וייצוא חסום עד <span class="en">Plan sheets from this artwork</span> או ביטול הצביעות.</td></tr>
+  <tr><td><span class="en">ARTWORK_EDITED</span></td><td>דגל בהצעה</td><td>ההצעה תוכננה מיצירה עם הצביעות שלך; תמונת המקור לא השתנתה.</td></tr>
+</table>
+
+<!-- ============================================================ 16 -->
+<h2>16. בעיות נפוצות ופתרונות</h2>
+<table>
+  <tr><th style="width:36%">בעיה</th><th>פתרון</th></tr>
+  <tr><td><span class="en">Build print kit</span> כבוי אחרי שינוי צבע</td><td>היצירה נצבעה אחרי שהשכבות תוכננו. בחר <span class="en">Plan sheets from this artwork</span>, או בטל את הצביעות (<span class="en">Undo last</span> / <span class="en">Revert all</span>). פרק 12.</td></tr>
+  <tr><td><span class="en">Upscale &amp; Retry</span> או הרצה מחדש של ההצעה לא זמינים</td><td>יש צביעות שאי אפשר עדיין להעביר לפעולות האלה; ההסבר מופיע במקום הכפתור. פרק 12, "מה עדיין לא זמין".</td></tr>
+  <tr><td>הקובץ נדחה בייבוא</td><td>רק <span class="en">PNG</span> או <span class="en">JPEG</span> (<span class="en">.png .jpg .jpeg .jfif .jpe</span>) עד <span class="en">64 MB</span>. קובץ מסוג אחר ששמו שונה ל־<span class="en">.png</span> יידחה עם שם הסוג האמיתי.</td></tr>
+  <tr><td>ההצעה לוקחת הרבה זמן</td><td>השתמש ב־<span class="en">Grid scale 1</span> לניסיון ראשון; <span class="en">4</span> יכול לקחת דקות רבות ולדרוש הרבה זיכרון.</td></tr>
+  <tr><td>הודעה שעבודה כבר רצה (<span class="en">still running</span>)</td><td>חכה שהפס הכחול ייעלם; רק עבודה אחת רצה בכל פעם לכל פרויקט.</td></tr>
+  <tr><td><span class="en">Build print kit</span> כבוי</td><td>הטיוטה לא תקינה. פתח <span class="en">Validation</span>, תקן, בטל, או אשר שינוי נראה מכוון.</td></tr>
+  <tr><td>אחרי עריכה: <span class="en">Visible change</span> ו־<span class="en">DRAFT_INVALID</span></td><td>ראה פרק 7.</td></tr>
+  <tr><td><span class="en">Applying the edit failed</span></td><td>הסיבה מופיעה בהודעה (למשל לחיצה על חומר עם <span class="ui">Fill cutout</span>). שום דבר לא השתנה.</td></tr>
+  <tr><td>אי צף</td><td>ב־<span class="en">Validation</span> לחץ <span class="ui">Locate</span>, ואז <span class="ui">Remove…</span> או <span class="ui">Bridge</span>.</td></tr>
+  <tr><td>הדפדפן לא נפתח</td><td>לחץ <span class="ui">Open LayerForge</span> בחלון הקטן, או העתק את הכתובת משורת המצב.</td></tr>
+  <tr><td>"The LayerForge server is not reachable"</td><td>האפליקציה נסגרה. הפעל שוב את <code>LayerForge.exe</code>; הפרויקטים נשמרו.</td></tr>
+  <tr><td>לא ניתן לעדכן גרסה (קובץ בשימוש)</td><td>סגור את החלון הקטן או לחץ <span class="ui">Quit</span>; סגירת הדפדפן לא מספיקה.</td></tr>
+  <tr><td>פרטים <span class="en">UNSUPPORTED</span> או <span class="en">RISK</span> בהערכה</td><td>פתח <span class="ui">Physical size</span> בלשונית ההצעה ובדוק גדלים גדולים יותר (פרק 11). מה שנשאר מתקנים ידנית עם <span class="ui">Locate</span>.</td></tr>
+  <tr><td>אחרי הגדלה יש יותר בעיות ממה שנחזה</td><td>זה אפשרי: התכנון מחדש ועיבוד התמונה בגודל החדש משנים את השכבות. רק השורה <span class="en">measured result</span> קובעת. תקן ידנית, או בדוק גודל אחר.</td></tr>
+  <tr><td><span class="en">Resize</span> נדחה: <span class="en">differs from the approved preview</span></td><td>היצירה שתוכננה לא זהה לזו שאושרה. שום דבר לא השתנה; הרץ שוב את התצוגה המקדימה.</td></tr>
+  <tr><td>ערכי מדפסת חזרו לברירת מחדל</td><td>ערכים ידניים לא נשמרים אחרי רענון (פרק 14).</td></tr>
+  <tr><td>שגיאה לא צפויה</td><td>צרף את <code>%LOCALAPPDATA%\LayerForge\logs\layerforge.log</code> לדיווח.</td></tr>
+</table>
+
+<!-- ============================================================ 17 -->
+<h2>17. מילון מונחים</h2>
+<table>
+  <tr><th style="width:28%">מונח</th><th>הסבר</th></tr>
+  <tr><td><span class="en">STEP</span></td><td>קובץ <span class="en">CAD</span> מדויק (גוף מוצק) לעריכה בתוכנות תיב״ם.</td></tr>
+  <tr><td><span class="en">STL</span></td><td>קובץ רשת משולשים לתוכנות חיתוך (<span class="en">slicer</span>) של מדפסות. בלי צבע.</td></tr>
+  <tr><td><span class="en">3MF</span></td><td>פורמט הדפסה עם צבע ולוחות. נוצר כפרויקט <span class="en">Bambu Studio</span> רק אם בוחרים בכך בערכת ההדפסה.</td></tr>
+  <tr><td><span class="en">FDM</span></td><td>הדפסה בהתכת פילמנט, הסוג הנפוץ של מדפסות תלת־ממד.</td></tr>
+  <tr><td><span class="en">Slicer</span></td><td>תוכנה שמכינה את המודל להדפסה. ההערכה של <span class="en">LayerForge</span> אינה תחליף לה.</td></tr>
+  <tr><td><span class="en">Raster / exact vector</span></td><td>גאומטריה לפי רשת פיקסלים / גאומטריה מדויקת במילימטרים.</td></tr>
+  <tr><td><span class="en">Checksum (sha256)</span></td><td>טביעת אצבע של קובץ, שמאפשרת לוודא שלא השתנה.</td></tr>
+  <tr><td>אזור מחובר (<span class="en">region</span>)</td><td>פיקסלים בצבע זהה שנוגעים זה בזה בצלע. לחיצה ב־<span class="en">Artwork colors</span> בוחרת אזור אחד כזה.</td></tr>
+  <tr><td><span class="en">Rim</span></td><td>שוליים מוגבהים אופציונליים על פס השוליים המשותף.</td></tr>
+  <tr><td><span class="en">Candidate</span></td><td>הצעה אוטומטית אחת לחלוקה לשכבות ולסדר שלהן.</td></tr>
+  <tr><td><span class="en">Assembly z</span></td><td>הגובה שבו השכבה יושבת בערימה המורכבת.</td></tr>
+  <tr><td><span class="en">L-G10</span></td><td>שער הבדיקה של הדפסה פיזית אמיתית; עדיין ממתין.</td></tr>
+</table>
+<p class="k" style="margin-top:14px">המדריך מתאר את <span class="en">LayerForge 0.1.0</span> כפי שנבדק ב־26–27 באוקטובר 2026. הערכת ההדפסה היא גאומטרית ומבוססת על הנחות עד שהדפסה אמיתית תכייל אותן.</p>
+</body>
+</html>

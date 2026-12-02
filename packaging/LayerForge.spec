@@ -28,5 +28,5 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="LayerForge", console=False,
-          upx=False, version=None)
+          upx=False, version=None, icon=str(ROOT / "packaging" / "LayerForge.ico"))
 coll = COLLECT(exe, a.binaries, a.datas, name="LayerForge", upx=False)

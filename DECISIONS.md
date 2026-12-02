@@ -1683,3 +1683,347 @@ FDM thresholds remain generic assumptions until a print calibrates them).
   candidates).  Not user approved; not physically tested.
 - OPEN_QUESTION: should the project cutout width also prefill the "Min opening" of the printer process in the
   printability estimate and kit dialog (today the process value is used there)?
+
+## D-V3-059 - Optional display frame: slide-in shadow-box frame sized from the layers (2026-11-22)
+
+- USER_REQUIRED (2026-11-22): an optional Frame Generator, styled after a user-supplied reference image (white
+  frame, rounded outer corners, soft front edge, recessed window, wider bottom bezel with optional centred text):
+  the layers slide in through the top, held by side guides, a bottom stop, a front retaining lip and no screws
+  or glue; optional removable top cap; cavity from the real sheet size and the layers' real thicknesses; checks for
+  fit, collisions, walls, manufacturability and the build volume; a 3D assembly view with a section/exploded
+  inspection.  This is the user's decision on frames that D-V3-002 left open; frames stay optional and never gate
+  a kit.  Artwork, sheets and the planner are not changed.
+- DESIGN_CHOICE (`core/display_frame.py`): window = exactly the project's artwork area, whatever size and proportions
+  the user set (e.g. 200 x 200 mm on a 225 mm sheet, 150 x 100 mm on 175 x 125 mm);
+  cavity = shared outer sheet + side clearance (default 0.4 mm), depth = sum of `stack_height_mm` (rims included)
+  + interlayer spacing x (n - 1) + depth clearance (default 0.6 mm); seven 1.4 mm layers -> 9.8 + 0.6 = 10.4 mm.
+  The front lip is the front plate around the window (it hides the sheet's perimeter band minus the clearance);
+  the back holds the sheets with a ledge (`back_lip_mm`, 45-degree chamfer) on the left, right and bottom; the
+  cavity runs out through the top face (the insertion opening).  A larger requested depth thickens the back, not
+  the cavity.  Defaults: automatic bezels (see the correction below), corner radius 6 mm, front plate 4 mm, front
+  bevel 2.5 mm, window bevel 2 mm, back 3.6 mm, minimum wall 1.6 mm, no text, no cap.
+- DESIGN_CHOICE (manufacturability): the body prints on its front face; the outer front edge, the window bevel and
+  the back ledges are 45-degree chamfers, so no supports and no bridges.  Rounded front edges would overhang at the
+  bed, so the "soft" front edge is a chamfer; the vertical corners are rounded.  Engraved text prints without
+  supports; embossed text faces the bed and is reported (WARN), not refused.  The cap prints on its flange.
+- Checks (analytic plan, `plan_frame`): depth, side walls, bottom stop, top-corner wall (the opening meets the
+  rounded corner: side wall - radius), bottom-corner wall, front lip, back ledge, lip overlap over the sheet edge
+  and back-ledge overlap (with the sheet pushed to one side), insertion opening, flat front face, cap plug length /
+  thickness / flange, text fit on the flat bezel, engraving depth, approximate letter stroke (WARN), build volume
+  (also turned 90 degrees).  Any FAIL refuses the preview and the kit before anything is written.
+- Checks (CAD, `export_frame`): each part exported as STEP + STL in print placement, reopened: one valid STEP solid,
+  one watertight STL part, STL vs STEP volume within 0.5 %, on the bed, body size = frame size; collisions =
+  boolean intersection volumes of the reopened STEP solids (moved back to frame coordinates) with every sheet's
+  envelope in place, the swept insertion path of all sheets from above the top, and the cap with the frame and
+  each sheet (tolerance 1e-3 mm3).  Section images from the reopened STL (frame and the kit's sheet STL).
+- App: frame settings in the Print kit form ("Add a display frame"), sized live by `POST .../frame`; "Preview in 3D"
+  (`POST .../frame/preview`, a job) writes `frame_preview/run_<n>` with the frame and the current sheets' STL
+  (`export_stack`, STL only; reused while the reviewed stack is unchanged).  The 3D view is a small WebGL viewer in
+  app.js (no library): the real STL files placed with the report's print -> frame matrices, drag/zoom, a half
+  cut-away and a "slide the layers out" control along the insertion direction.  Kits built with the frame carry
+  `frame/` (STEP, STL, report, section image), a guide section and checksums; the Bambu .3mf does not include it.
+- OBSERVED_IN_FILE (tests/test_display_frame.py): sizing, validation, every failure kind, export and read-back,
+  zero collisions, a deliberately wide or thick layer detected, embossed text one part, rigid transforms; the app
+  flow through the HTTP server (plan, preview, kit zip contents, refusal); the browser flow (tests/e2e/drive_frame.mjs).
+- Physical fit: NOT_VERIFIED.  Clearances and the minimum wall are assumptions until a print.
+- Correction (2026-11-22, user): no LayerForge project size is universal; 200 x 200 mm was only the size of earlier
+  projects.  Audit of the frame code, previews, exports, collision checks, guide and tests for project-specific
+  sizes, and fixes:
+  - OBSERVED: sizing already read the stack's own grid (outer sheet, artwork aperture, band, stack heights); no
+    200 / 225 / 244 / 254 literal in the frame module, app, kit or guide.
+  - INCORRECT ASSUMPTION (fixed): fixed default bezels (22 / 32 mm) were tuned to the 225 mm sheet.  The perimeter
+    band scales with the sheet's long side (12.5 mm at 225 mm, 22.2 mm at 400 mm), so on large sheets the default
+    left no side wall (FAIL), and on small ones the bezel was out of proportion.  `border_mm` / `bottom_border_mm`
+    now default to automatic (None): side = max(0.11 x the window's shorter side, sheet band + side clearance +
+    minimum wall + corner radius, flat-face minimum, band above the artwork + cap plug + clearance when the cap is
+    on); bottom = max(side x 32/22, bottom band + wall + radius, text height + bevels + margins); rounded up to
+    0.5 mm.  On a 225 mm sheet this gives exactly the earlier 22 / 32 mm (244 x 254 mm frame).  Typed values are
+    used as typed; the plan reports `bezel_mm` (values, auto flags, structural minimum) and the UI shows the
+    automatic value as the field's placeholder.
+  - INCORRECT ASSUMPTION (fixed): section-image detail panels used fixed spans (x <= 32 mm for the side guide, the
+    top 30 mm for the opening); they now follow the geometry (window edge + 8 mm, sheet top - 8 mm, window bottom
+    + 8 mm).
+  - UNVERIFIED ASSUMPTION (now checked): the collision check uses sheet envelopes, and the exported sheet STLs were
+    placed assuming their CAD spans 0..width x 0..height of the outer sheet (true per `cad.physical_outline`).  Each
+    placed sheet STL is now checked to lie inside its envelope (`sheet_containment`, 0.01 mm; outside = FRAME_INVALID).
+  - Wall checks (side, bottom, corners) accept a value equal to the limit within 1e-9 mm (float rounding), as the
+    depth check did.
+  - Tests no longer assume a project size: expectations come from the fixture's or the project's own stack.  New:
+    real planner grids (120-400 mm square, 200 x 150, 150 x 250, 300 x 120, 160 x 320 mm), a non-square CAD export,
+    and the HTTP flow on a real project at 200 mm square then resized to 200 x 150 mm (preview with the real sheet
+    STLs, containment and collisions).  The browser driver reads the sizes from the page.
+  - Outside the frame (reported, not changed): two UI texts say "12.5 mm" (the import note "the artwork fills the
+    sheet minus a 12.5 mm border" and the rim tip "shared 12.5 mm perimeter band"); true only for 225 mm sheets.
+
+- Addition (2026-11-22, user request): the display frame in the Bambu Studio project.  Replaces "the Bambu .3mf
+  does not include it" above.  `bambu3mf.plan_project` adds the frame body and the optional top cap after the
+  sheet plates, one object per plate (plates "frame", "frame top cap"), from `frame/stl` exactly as exported
+  (support-free print orientation: body on its front face, cap on its flange; translated only, never rotated),
+  placed with the same `place_on_bed` keep-out logic, in the frame color as its own filament slot (reused if a
+  sheet has the same color).  Sheet plates, their meshes, colors, slots and the project settings are unchanged
+  (DESIGN_CHOICE: the cap gets its own plate, so every plate keeps exactly one object and the existing
+  reopen and Bambu Studio slice checks apply unchanged; it can be moved onto the frame plate in Bambu Studio).
+  A frame part that does not fit the printable area (keep-out zones and clearance excluded), is too tall, or a
+  frame that is not FRAME_VALID: the frame is left out, the reason is in `bambu_3mf.frame.problems`,
+  `not_included.frame_in_3mf`, the guide and the kit's Files section, and the sheets' project is still written.
+  OBSERVED: the 225 mm sheet's frame (about 244 x 254 mm) fits no 256 mm Bambu bed with its keep-out corner
+  (only the H2S); a 180-200 mm sheet's frame fits.  Assembly view: frame parts are placed beside the stack as
+  printed, not posed around the sheets.
+
+## D-V3-060 - UX simplification, stage 1: the Export / Print kit screen (2026-11-22)
+
+User-approved audit (priorities 1-3, decisions A-E); this stage changes the Export screen only.  UI only: exports,
+validation, geometry and file contents are unchanged (same endpoints, same kit files).
+
+- One place per action.  The hero has the only "Download print kit (.zip)" (primary), the only Bambu Studio file
+  ("Bambu Studio project (.3mf)", a download: nothing launches Bambu Studio, so it is not called "Open in"), the
+  only "Assembly guide" and "Open folder".  Removed duplicates, verified identical before removal: "Whole kit (.zip)"
+  (same `zip_url`), "Download .3mf" (same `bambu.url`), "PRINT_AND_STACK_GUIDE.md" (same `guide_url`).
+- One row of checks replaces the three status cards and the repeated warnings: files verified, printability
+  estimate (opens Checks & reports), physical print not verified.  Problems not said there stay as warning lines
+  (file problems, Bambu project not written / check failed / not checked, frame left out of the .3mf).
+- Sections: "Layers & files" merges the old Files and Assembly tables (one row per layer with color, height, rim,
+  stack position, filament, STL/STEP) and adds the frame parts' STL/STEP rows (before: only inside Display frame);
+  the Bambu plates fold below it.  "Assembly views" (images), "Display frame" (3D view, section views; no second file
+  list or physical badge), "Checks & reports" (validation, the kit's printability findings and maps, print_kit.json,
+  checksums, process values, not-included notes; replaces Validation & Printability and Technical details).
+- Build form: on top while a kit is needed (none, out of date, problems; Build is the primary action and the old
+  kit's zip is not); otherwise folded below the kit as "Build a new print kit" (replaces "+ New Print Kit").
+- Decision C: one "Printer" choice in the build form.  A Bambu printer turns its Bambu Studio project on by default
+  and is the bed for the kit's printability estimate, the frame's build-volume check and the .3mf (bed fields
+  read-only in Printer settings); "Other printer" uses the bed typed in Printer settings.  Nothing is preselected
+  from installed software; the last choice is remembered in this browser only (localStorage).
+- Decision E: earlier kits are compact rows (status, .zip, .3mf, Details); the details (sections, delete) open below
+  the row.
+- Planning limits vs printer estimate: the process fields are named "Narrowest printable gap" / "Thinnest printable
+  wall" (were "Min opening" / "Min material width", the planner's limit's name); a tip says they only feed the estimate.
+- Labels in sentence case on this screen ("Print kit ready", "Download print kit (.zip)", "Open folder").
+
+## D-V3-061 - UX simplification, stage 2: Review layers (2026-11-23)
+
+User-approved audit, decisions A and B applied to Review layers.  UI only: checks, estimates, edits, geometry and
+files are unchanged (same endpoints).
+
+- Decision A: printability lives in Review layers -> Issues (and in the kit's Checks & reports).  A "Printability"
+  line at the top of Issues shows the saved estimate (status, process, time) or, without one, that the locations are
+  measured on these layers; "Check printability" / "Check again" runs the same estimate for the printer chosen on
+  Export (its bed; "change printer" opens the Export build form); the estimate's layer maps fold below; "Try another
+  sheet size" when there are risks.  The separate Printability page, its stepper step and "Printability ->" are gone;
+  an old `#/<project>/printability` link opens Review layers with Issues open.
+- Decision B on this screen: the status strip shows only for a warning or blocker (the review bar says Valid).
+- Review bar: no repeated "N layers · X mm stack · cutouts auto-widened" (the Layers panel and Cutout widening say
+  it); the undo is always "Undo last edit" with a tooltip naming the edit.  Verified distinct before keeping both: the
+  Cutout widening panel's "Undo widening" equals it only while the widening is the last edit, and otherwise reverts
+  past later edits (with a confirmation).
+- Issues: type / severity / status filters only when they can narrow the list (more than one type, severity or
+  status among the shown issues, or a filter already set); the previous / next arrows only with more than one issue.
+- "Verify save/reload" (Edit history, Artwork editor) moved under Technical details; the layer inspector's
+  "Details" is "Technical details".
+- Artwork editor: one "Plan sheets from this artwork" (the callout's) instead of two in the same panel; "Save
+  changes" / "Discard changes" in sentence case.
+- Accuracy: the Validation hint and per-layer table, and the Cutout widening texts, show the project's own minimum
+  widths (D-V3-058) instead of fixed 1.2 / 0.8 mm; user texts say "layer" for the physical sheets.
+
+## D-V3-062 - UX simplification, stage 3: Plan (2026-11-23)
+
+User-approved audit, decisions B, C and D applied to Plan.  UI only (same endpoints and planning).
+
+- Decision B complete: the status strip shows on any screen only for a warning or blocker.
+- Decision D: Planning limits, Physical size, Color cleanup, Details changed by intake, Accepted plan and Previews
+  form one compact "More options" list below the plan, folded while the plan is valid; each keeps its own rule for
+  opening itself when a problem concerns it (limits changed, failed plan, unapplied choices).  Upscale & Retry exists
+  only after a failed plan and stays above the list.  Accepted plan is folded by default (open after a recovery); the
+  review bar keeps "Accept this plan".
+- Decision C: Physical size checks other sizes with the printer chosen on Export (its bed and keep-out zones); its own
+  "Usable area of" list and printer/process form are gone ("change printer" opens the Export choice).
+- Planning limits vs printer: "Physical limits" is "Planning limits" (minimum material / minimum cutout), with a tip
+  that the printer's values are in the Export printer settings.
+- Removed the "compare or switch candidates" link that opened the Compare candidates section right below it.
+- Details changed by intake, once locked by a review: a neutral count and smaller images.
+- Plain words: "Planning the layers: ..." instead of "The L1 proposal is running ..."; "Plan layers" instead of
+  "Run the proposal"; "layers" for the physical sheets in the plan summary, candidate table and stepper.
+- Stale help fixed: after a resize, unsupported findings point to Edit artwork / another size and to Issues (Review has
+  no layer-geometry tools and no Printability page any more).
+
+## D-V3-063 - UX simplification, stage 4: Import (2026-11-23)
+
+User-approved audit item 14; UI only (same import request and values).
+
+- The sheet size, the one physical choice, is shown next to the project name with the border / artwork-size note
+  under it; detail (grid scale), layer thickness, max colors and the minimum material / cutout widths are folded
+  under "Advanced settings" (was "Settings", which also hid the sheet size).
+- The minimum widths are named as on Plan ("Minimum material width", "Minimum cutout width") with one line saying
+  they are the planner's limits, not printer settings; the slow-detail warning sits in the Detail option itself.
+- One label for the import action: toggling "Edit artwork colors before planning" changed it to "Import and propose
+  layers" while the page showed "Import and plan layers"; both now come from one function.
+
+## D-V3-064 - 3MF-first print kits; layer STEP files on request, beside an immutable kit (2026-11-23)
+
+User-approved after the export measurement (bear_face 225 mm scale 2: STEP write + reopen = 13.9 of 27.6 s, STEP
+= 25 of 27 MB; the 3MF only uses the STL).
+
+- A kit built in the app with a Bambu Studio project is 3MF-first: `build_print_kit(step=False)` writes and reopens
+  every layer STL, runs every STL, artwork, front-view, preview, printability and frame check, and writes the 3MF
+  from those STL files; the layer STEP files are not written.  The frame's STEP stays (its collision checks use the
+  reopened STEP solids).  Kits without a Bambu project (and the CLI) still contain STEP (`step=True`, unchanged).
+- Status is explicit: `status.cad` = every *exported* file reopened and verified; `status.step` = `IN_KIT` (STEP
+  among them) or `ON_REQUEST` (STL only).  The app says "STL verified · STEP on request" / "STL + STEP verified".
+- STEP on request (`core/step_export.py`, job `kit_step`, POST `.../kits/<k>/step`): made from the kit's saved
+  layers (`stack/`) into `<project>/kit_exports/<kit id>/` with its own `step_export.json` and `checksums.sha256`.
+  The kit folder is never written to (its checksums stay valid).  Before any STEP is written: the kit's checksums
+  must verify, the recorded exporter (`cad_manifest.json` -> `exporter`: CadQuery, OCP, shapely, OpenCV, simplify
+  and STL tolerances) must equal the current one (else refused: "build a new kit"), and each rebuilt layer must
+  tessellate to the kit's verified STL byte for byte.  Each STEP is then reopened and checked as in a full kit (one
+  valid solid, volume within 0.01 %).  Written to a private temporary folder and published by one rename; a lock per
+  folder makes concurrent requests produce the files once; a failure leaves nothing.  Verified files are reused.
+  OBSERVED: the STEP bodies equal those of a full kit built from the same stack.
+- Downloads: the 3MF at once; "STL + STEP" and "Complete print kit" need the STEP files: the app runs the job when
+  that format is chosen (opening the menu makes nothing) and then starts the download; the zips refuse (400) until
+  they exist.  In the zips the STEP files are `cad/step/` with their own manifest and checksums; the kit's own files
+  keep the kit's checksums.  Deleting a kit deletes its STEP export first (the kit stays if that fails).
+
+## D-V3-065 - Project display name (inline rename) (2026-11-23)
+
+User request.  The project's `name` stays its id: folder, URLs, files, plans, print kits and export file names
+(the 3MF is still named after it).  The name shown is editable metadata in its own file `<project>/display.json`
+(`{"display_name", "updated_utc"}`), written atomically by the existing JSON writer; a separate file so a job that
+rewrites `project.json` can never overwrite a rename made meanwhile.  POST `/api/projects/<p>/display-name`
+trims the value, collapses inner whitespace, refuses empty / whitespace-only names, names over 120 characters and
+control characters (400, nothing written).  `state.display_name` and the project list carry it (the id when never
+renamed).  UI: pencil next to the title -> field pre-filled and selected; Enter or the check saves, Escape or X
+cancels; a refusal or a failed save shows a small error beside the field and keeps it open.  The title, project
+selector, project list, delete confirmation and leave-with-unsaved-changes prompt show the display name.
+- Addition (2026-11-23, user request): new exports use the display name.  A kit's Bambu Studio project is named when
+  the kit is built: kits built after a rename get `<display name>_<printer>.3mf`, earlier kits keep their files.
+  Zips are made when downloaded, so their file name and top folder follow the current display name for every kit
+  (`<display name>_<kit id>[_stl_step].zip`).  The display name is made safe for file names with the 3MF writer's
+  `safe_file_stem` (characters Windows refuses become "_"; the id when nothing usable is left).  The download header
+  carries an ASCII `filename` and the exact UTF-8 name in `filename*` (RFC 6266), so names in any language work.
+  Folders, URLs and the files inside kits are unchanged.
+
+## D-V3-066 - Import of an open project: replace the image or change the settings (2026-11-23)
+
+User-approved (history: current behavior; incompatible artwork edits: drop after explicit confirmation; rectangular
+projects: width and height in Import).  No new screen: the stepper's Import step opens the usual Import form for the
+open project, pre-filled with its settings in use (size incl. resize, detail incl. upscale, thickness, max colors,
+minimum widths) and its current image; a new image can be dropped in, or only settings changed.
+
+- Server: POST `/api/projects/<p>/reimport/check` (what changes, what is kept / lost) and POST `.../reimport` (job,
+  stoppable; raw image or empty body; settings in the query, empty values kept so an empty height makes the sheet
+  square).  It runs the normal intake and planner into `proposal.next` and swaps it in only when finished (the
+  re-plans' mechanism); a failure or a stop changes nothing and removes a newly written image file.
+  "Edit artwork colors before planning" is honored (`plan=0`: intake only, no planner).
+- Artwork edits are planned again pixel for pixel when the change keeps their pixels (thickness, minimum widths, a
+  sheet size with the same proportions); otherwise (new image, detail, max colors, proportions) they are dropped.
+  They are never replayed on a replacement image.  Losing artwork edits, the user's layer edits (not the automatic
+  widening), saved reviews of other candidates, intake detail choices, or a plan that is not the accepted plan needs
+  `confirm=1`; the UI shows what is kept and lost before applying.
+- A replacement image is written beside the earlier ones in `source/` (never overwritten); `project.json` points to
+  the current one.  Square projects get one size field and stay square; rectangular projects get width and height
+  and stay rectangular unless changed.
+- Accepted plan: it now records its source entry; restoring after a replacement points the project back to that
+  image (found in `source/` and checked by sha256; older accepted plans are found by hash), under the existing
+  restore journal.  The plan fingerprint is unchanged (no old accepted plan becomes "not accepted").
+- Print kits are kept.  A kit built after this change records its image; a kit from an earlier image is shown as
+  "Kit from a previous image" (older kits only as out of date: their image is not recorded).
+
+
+## D-V3-067 - Artwork editor: resize a selected region (2026-11-26)
+
+- DESIGN_CHOICE: new artwork edit `scale_region` {at_px, box_px?, size_px [rows, cols], fill?}, beside
+  `move_region`, in the same working session (Undo / Redo / Save / replay).  Only `core/artwork.py`, the Move
+  selection response (`outline`, `outline_fill`) and the Artwork editor UI changed; planner and export untouched.
+- The region (the 4-connected component Select / Move use, optionally limited by the box) is resized together with
+  what it encloses (its holes, e.g. a highlight in a pupil): resizing only the outline would leave a misplaced hole.
+- Whole pixels around the centre of its box: new box top/left = old + floor((old size - new size) / 2); every new
+  pixel copies the source pixel under its centre, (2i + 1) * old // (2 * new), integers only.  No new color, no
+  blending; the browser preview uses the same arithmetic (checked pixel by pixel in a real browser).
+- Growing: the region is painted over its neighbours (predictable); neighbours it splits are reported.  Shrinking:
+  the part of its old place it no longer covers takes the one color around its outline; with several colors (or
+  the frame) around it the user chooses (never guessed).  No fill is needed when the new place covers the old one.
+- Refused: a size at which the region breaks into pieces (4-connected), leaves the artwork, covers the frame
+  padding, or equals the old size.
+- UI: Move tool handles (corners keep proportions; Shift or "Keep proportions" off for free resize, then edge
+  handles too), a compact % field (W / H when free), a pending preview with Apply / Cancel (Enter / Esc); nothing
+  changes until Apply.
+
+
+## D-V3-068 - Thin material: the perimeter band is material; parts classified by how they attach (2026-11-27)
+
+- OBSERVED (project_4 issue #42; all 7 workspace projects): every thin-material finding of the FDM geometry
+  check (32: 8 in project_4, 24 in project) was the point of hidden material attached to the band's inner edge
+  (a shallow ramp where an image region meets the artwork edge).  The check measured `sheet minus band`, so the
+  band edge became an artificial free edge; with the band kept none of them exists and no new part appears.
+  The CAD validator (`validation.py`) already measured with the band.
+- DESIGN_CHOICE (`printkit.thin_material_parts`): the opening at `min_positive_feature_mm` runs on the whole sheet
+  (band included); parts inside the band are not features.  Each part is classified by the separate places where
+  it joins the wide material (the opening): none - a thin loose piece; two or more - a narrow connection; one - a
+  protrusion, or a short tip when its farthest point is no farther than the threshold width from where it is
+  attached.  Pieces, connections and protrusions keep their width severities (UNSUPPORTED / RISK, INFO when
+  hidden).  A short tip holds nothing up: INFO when visible ("may print rounded"), not reported when hidden
+  (counted per sheet as `hidden_short_tips_not_reported`).  Thresholds and the w**2/2 area filter unchanged.
+- Widening guards follow the same rule (`_ReportableThin` uses `thin_material_parts` and ignores tips;
+  `_ThinGuard` counts the band as material), so widening is never refused for a thin part the check does not report.
+- Attribution (`issue_review.attribute`): hidden thin material names its cause: the image when the area the layers
+  in front show (plus band / frame) is itself narrower than the threshold there, else the planner (with that width).
+
+
+## D-V3-069 - Subject tool (development mode): loose lasso + minimum cut along color regions (2026-11-28)
+
+**Status:** ABANDONED and REMOVED (2026-11-28, D-V3-070): selection quality insufficient.  Was implemented in
+development mode only and never committed, used by the planner or export.  The record below is kept as history.
+
+- DESIGN_CHOICE (`core/subject_select.py`, weights unchanged from the measured prototype): 4-neighbour pixel pairs;
+  a pair split by the selection costs K = 400 when both pixels have the same color, 1 when they differ; a free
+  pixel left out costs LAM = 1.  Fixed subject: regions >= 95 % inside the lasso, added regions, add-click seeds.
+  Fixed background: outside the lasso, frame padding, the project's confirmed subjects on this artwork, removed
+  regions, and enclosed background-colored regions.  Ties go to the background.  No hole filling.
+- DESIGN_CHOICE (enclosed background): a region >= 95 % inside the lasso whose color covers >= 25 % of the lasso
+  line (the user draws the lasso through the background) is left out unless the user adds it (one click, or
+  "Include" for all).  OBSERVED: right on oski, project_2, project_3, project_4 (none flagged); false positives
+  on subject details that share the background color (chupa: pupils, black background; project: eyes in the
+  dark outline color; US: the shirt in the background cream).  A first rule (colors of regions the line crosses
+  that lie mostly outside) wrongly flagged subject colors on oski / project_2 and was replaced.
+- OBSERVED (95 % rule): a region that is >= 95 % inside is fixed whole, including its up to 5 % outside the
+  lasso (test: a torso 95.9 % inside is taken to the image edge); any separate region fully inside the lasso
+  (a decoration) is fixed subject and needs a remove click.
+- DESIGN_CHOICE (corrections): add on a region >= 95 % inside or outside the lasso adds the whole region; add on a
+  region the lasso line cuts seeds its part inside the lasso connected to the click; remove takes out the whole
+  region; a later click on the same region overrides an earlier one.
+- DESIGN_CHOICE (computation): pieces (region x 8 px tile) -> coarse cut -> per-pixel band where the cut runs
+  through one color (ring 3, grown while the cut touches the band edge).  The max-flow call is one function
+  (`MaxFlow`, default SciPy Dinic; OR-Tools measured as a drop-in, not used).  Solved parts are memoized by
+  content.  Server caches keyed by the artwork's pixel hash (region index shared with Move; one piece cache
+  ~6 MB; 4 coarse graphs; memo <= 512 parts), released when the tool is closed or the project changes.
+  Requests carry a counter; a request overtaken by a newer one is answered `stale` and dropped by the page.
+- OBSERVED (exactness): identical to the per-pixel reference cut (same pixels, same cost) on 7 artworks x
+  initial / add / remove / include-enclosed (24 cases) and on the synthetic tests.  UNVERIFIED_INFERENCE: not
+  guaranteed in general - with transposed (wrong) lassos 3 of 20 cases differed (the reference took a background
+  chunk through a narrow same-color neck for a 0.01-0.15 % lower cost; the coarse grid could not express it).
+- Storage: `<project>/subjects/subjects.json` + `subject_<id>.png` (mask, lasso, clicks, artwork hash); a subject
+  made on an earlier artwork is shown as such.  The artwork's pixels and files are never written.
+
+## D-V3-070 - Subject selection abandoned: lasso + minimum cut and pretrained segmentation (MobileSAM) (2026-11-28)
+
+**Status:** USER_REQUIRED decision (2026-11-28): both approaches abandoned for insufficient selection quality;
+all code, endpoints, tests and experiments removed.  No alternative subject selection or hybrid printing workflow
+is implemented; that waits for the user.
+
+- OBSERVED (lasso + minimum cut, D-V3-069): exact and fast enough, but the color-region model could not tell
+  subject details from background that shares their color (chupa pupils, project eyes, the US shirt in the
+  background cream) without extra rules; the extra rules (95 % fixed subject, enclosed background colour) gave
+  false positives and negatives.
+- OBSERVED (pretrained local models, CPU / ONNX Runtime, scratch evaluation only, never in the project
+  environment): U2Netp inaccurate (3.6-40 % wrong pixels vs judgment references); EdgeSAM inaccurate and
+  non-commercial license; IS-Net Anime good on some artworks but inconsistent, ~1.5 GB RAM, not promptable;
+  BiRefNet Lite not measured (stopped by the system for low memory).  MobileSAM (Apache-2.0, 45 MB) was the only
+  promptable candidate: analysis ~1.2-1.5 s, 70-150 ms per click, ~+700 MB RAM; good on simple single characters
+  but failed on shared-color subjects (US) and ambiguous regions (oski cloud).  A native-only MobileSAM test page
+  (clicks, box, segment-everything) was built for the user's own evaluation outside the repository.
+- Removed: `core/subject_select.py`; the Workspace subject methods and `subjects/` storage; the
+  `/api/projects/<p>/subject/*` endpoints; the server's `dev` flag and `/api/info` "dev" field (only the Subject
+  tool used them); the launcher's `LAYERFORGE_DEV` variable; the Subject tool, its lasso icon, overlay, card,
+  pointer and keyboard handling in `app.js`; `tests/test_subject_select.py`, `tests/e2e/drive_subject.mjs`; the
+  scratch experiments, downloaded models and their isolated ONNX Runtime / OR-Tools installs.  Kept: the
+  development launcher (`--dev`, Restart), which predates the Subject tool; the optional `ortools` extra
+  (`global-planner`), which belongs to the experimental global planner.  No project held subject data.

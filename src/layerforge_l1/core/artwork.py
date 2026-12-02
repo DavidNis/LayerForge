@@ -43,7 +43,10 @@ COLOR_SOURCES = ("palette", "picker", "eyedropper")
 # selected regions); close a contour gap (a straight stroke between two snapped contour ends); fit the
 # composition (enlarge and move the subject inside the artwork aperture, ``fit_composition``); simplify tiny
 # tips (``simplify_tips``: the accepted tips of a ``core/tips.py`` suggestion, each with its exact pixels).
-OPS = ("recolor_region", "recolor_regions", "paint_stroke", "close_gap", "fit_composition", "simplify_tips")
+# Move region (``move_region``): one region moved by a whole-pixel offset, the place it left filled.
+# Resize region (``scale_region``): one region (with what it encloses) resized around its centre, exact pixel copies.
+OPS = ("recolor_region", "recolor_regions", "paint_stroke", "close_gap", "fit_composition", "simplify_tips", "move_region",
+       "scale_region")
 MAX_TIPS = 500
 MAX_TIP_PIXELS = 20000  # all tips of one edit together
 MAX_STROKE_POINTS = 4000
@@ -388,6 +391,10 @@ def check_op(op: Any) -> dict[str, Any]:
         return check_fit_op(op)
     if kind == "simplify_tips":
         return check_tips_op(op)
+    if kind == "move_region":
+        return check_move_op(op)
+    if kind == "scale_region":
+        return check_scale_op(op)
     source = op.get("source", "picker")
     if source not in COLOR_SOURCES:
         raise ArtworkError(f"source must be one of {', '.join(COLOR_SOURCES)}")
@@ -453,6 +460,10 @@ def plan_edit(image: np.ndarray, op: dict[str, Any], frame_hex: str | None, mm_p
         return plan_fit(image, op, frame_hex, mm_per_pixel)
     if op["op"] == "simplify_tips":
         return plan_tips(image, op, frame_hex, mm_per_pixel, summarize)
+    if op["op"] == "move_region":
+        return plan_move(image, op, frame_hex, mm_per_pixel, summarize)
+    if op["op"] == "scale_region":
+        return plan_scale(image, op, frame_hex, mm_per_pixel, summarize)
     if op["source"] == "eyedropper":
         row, col = check_point(image, op["sampled_at_px"])
         sampled = hex_color(tuple(int(v) for v in image[row, col]))
@@ -516,6 +527,350 @@ def _stroke_selection(image: np.ndarray, op: dict[str, Any], frame_hex: str | No
         "clipped_to_regions": len(op.get("clip_regions") or []),
     }
     return mask, selection
+
+
+# -- move one region ---------------------------------------------------------------------------------
+# ``move_region`` moves one selected region (the same 4-connected component ``select_region`` finds, optionally
+# limited by the box) by a whole-pixel offset: its exact pixels are copied to the new place (same shape, same
+# color, no resampling) and the place it left takes the ``fill`` color.  When the region is surrounded by one
+# color only (a white highlight inside a black pupil) that color is the fill; otherwise the user must choose
+# it (``fill``): nothing is guessed.  The moved region must stay inside the artwork and off the frame padding.
+MAX_MOVE_OFFSET = 100000
+
+
+def move_fill_options(image: np.ndarray, frame_hex: str | None, mask: np.ndarray) -> dict[str, Any]:
+    """The colors directly around the region (4-neighbours, most frequent first) and the fill used without a
+    choice: that color when it is the only one around the region (the frame padding counts as another), else None."""
+
+    ring = ndimage.binary_dilation(mask, structure=FOUR) & ~mask
+    colors, counts = unique_colors(image[ring], return_counts=True) if ring.any() else (np.zeros((0, 3), np.uint8), [])
+    rows = sorted(({"hex": hex_color(tuple(int(v) for v in c)), "pixels": int(n)} for c, n in zip(colors, counts)),
+                  key=lambda r: (-r["pixels"], r["hex"]))
+    frame = frame_hex.upper() if frame_hex else None
+    around = [r for r in rows if r["hex"] != frame]
+    auto = around[0]["hex"] if len(rows) == 1 and around else None
+    return {"around": around, "touches_frame": len(around) != len(rows), "auto": auto}
+
+
+def check_move_op(op: dict[str, Any]) -> dict[str, Any]:
+    try:
+        at = [int(v) for v in op.get("at_px") or []]
+        offset = [int(v) for v in op.get("offset_px") or []]
+        box = None if op.get("box_px") is None else [int(v) for v in op["box_px"]]
+    except (TypeError, ValueError):
+        raise ArtworkError("a move needs at_px [row, column] and offset_px [rows, columns] in whole artwork pixels") from None
+    if len(at) != 2 or len(offset) != 2 or (box is not None and len(box) != 4):
+        raise ArtworkError("a move needs at_px [row, column] and offset_px [rows, columns] in whole artwork pixels")
+    if offset == [0, 0]:
+        raise ArtworkError("the region was not moved")
+    if any(abs(v) > MAX_MOVE_OFFSET for v in offset):
+        raise ArtworkError("the move is larger than the artwork")
+    out: dict[str, Any] = {"op": "move_region", "at_px": at, "offset_px": offset}
+    if box is not None:
+        out["box_px"] = box
+    if op.get("fill") is not None:
+        out["fill"] = "#%02X%02X%02X" % parse_hex(op["fill"])
+    return out
+
+
+def plan_move(image: np.ndarray, op: dict[str, Any], frame_hex: str | None, mm_per_pixel: float,
+              summarize: bool = True) -> tuple[np.ndarray, np.ndarray, dict[str, Any], dict[str, Any] | None]:
+    """(after, changed pixels: the region where it was and where it goes, selection, change) of a move."""
+
+    mask, selection = select_region(image, frame_hex, op["at_px"], op.get("box_px"), mm_per_pixel)
+    color = selection["color"]
+    options = move_fill_options(image, frame_hex, mask)
+    fill = op.get("fill") or options["auto"]
+    if fill is None:
+        raise ArtworkError("the region is surrounded by more than one color; choose the color for the place it leaves")
+    frame = frame_hex.upper() if frame_hex else None
+    if fill == color:
+        raise ArtworkError(f"the place the region leaves cannot keep its own color {color}; choose another fill")
+    if fill == frame:
+        raise ArtworkError(f"{frame_hex} is the frame color reserved for the padding; choose another fill")
+    dr, dc = op["offset_px"]
+    h, w = image.shape[:2]
+    r0, c0, r1, c1 = selection["bbox_px"]
+    if r0 + dr < 0 or c0 + dc < 0 or r1 + dr > h or c1 + dc > w:
+        raise ArtworkError("the moved region would leave the artwork; move it less far")
+    dest = np.zeros_like(mask)
+    dest[r0 + dr:r1 + dr, c0 + dc:c1 + dc] = mask[r0:r1, c0:c1]
+    if frame and (_frame_mask(image, frame_hex) & dest & ~mask).any():
+        raise ArtworkError("the moved region would cover the frame padding around the artwork; keep it inside the artwork")
+    after = image.copy()
+    after[mask] = parse_hex(fill)
+    after[dest] = parse_hex(color)
+    changed = mask | dest
+    selection = {**selection, "move_offset_px": [dr, dc], "fill": fill}
+    if not summarize:
+        return after, changed, selection, None
+    inside = artwork_area(image, frame_hex)
+    covered = dest & ~mask
+    covered_colors = sorted({hex_color(tuple(int(v) for v in c)) for c in unique_colors(image[covered])} - {color}) if covered.any() else []
+    involved = sorted({color, fill, *covered_colors})
+    before_colors = {hex_color(tuple(int(v) for v in c)) for c in unique_colors(image[inside])}
+    after_colors = {hex_color(tuple(int(v) for v in c)) for c in unique_colors(after[inside])}
+    same_after = _color_mask(after, parse_hex(color)) & inside
+    labels = ndimage.label(same_after, structure=FOUR)[0]
+    merged = bool(np.isin(labels[same_after & ~dest], np.unique(labels[dest])).any())
+    change = {"from": color, "from_colors": sorted({color, *covered_colors}), "to": "mixed", "to_colors": sorted({color, fill}),
+              "pixels": int(np.any(image != after, axis=2).sum()), "offset_px": [dr, dc], "fill": fill,
+              "fill_chosen": op.get("fill") is not None, "fill_auto": options["auto"],
+              "moved_px": int(mask.sum()), "covered_px": int((covered & ~_color_mask(image, parse_hex(color))).sum()),
+              "covered_colors": covered_colors,
+              "palette_size_before": len(before_colors), "palette_size_after": len(after_colors),
+              "colors_removed": sorted(before_colors - after_colors), "colors_added": sorted(after_colors - before_colors),
+              "regions_before": {c: region_count(_color_mask(image, parse_hex(c)) & inside) for c in involved},
+              "regions_after": {c: region_count(_color_mask(after, parse_hex(c)) & inside) for c in involved},
+              # the moved region joined another region of its color at the new place
+              "merged_with_adjacent_regions": int(merged)}
+    return after, changed, selection, change
+
+
+# -- resize one region --------------------------------------------------------------------------------
+# ``scale_region`` resizes one selected region (the component ``select_region`` finds, optionally limited by the
+# box) to a new whole-pixel size, around the centre of its box.  What the region encloses (its holes: a highlight
+# inside a pupil) is part of it and is resized with it, so no hole is left behind or misplaced.  Every new pixel is
+# a copy of one pixel of the region (nearest neighbour, integer arithmetic: the browser's preview computes the same
+# pixels), so no color is added and nothing is blended.  The resized region is painted over its neighbours; the
+# part of its old place it no longer covers takes the ``fill`` color (the one color around the region's outline,
+# else chosen by the user: nothing is guessed).  Refused: a size at which the region breaks into pieces, leaves the
+# artwork or covers the frame padding.
+MAX_SCALE_SIZE = 100000
+
+
+def scale_source(size: int, new: int) -> np.ndarray:
+    """For each of ``new`` output pixels, the source pixel (of ``size``) it copies: the one under its centre."""
+
+    return (2 * np.arange(new, dtype=np.int64) + 1) * size // (2 * new)
+
+
+def scale_placement(bbox: list[int], size_px: list[int]) -> list[int]:
+    """The new box [r0, c0, r1, c1] of a region box resized to ``size_px`` around the same centre (floored)."""
+
+    r0, c0, r1, c1 = bbox
+    rows, cols = size_px
+    top, left = r0 + (r1 - r0 - rows) // 2, c0 + (c1 - c0 - cols) // 2
+    return [top, left, top + rows, left + cols]
+
+
+def region_with_holes(mask: np.ndarray) -> np.ndarray:
+    """The region plus every pixel it encloses (4-connected background that cannot reach the outside)."""
+
+    return ndimage.binary_fill_holes(mask)
+
+
+def check_scale_op(op: dict[str, Any]) -> dict[str, Any]:
+    try:
+        at = [int(v) for v in op.get("at_px") or []]
+        size = [int(v) for v in op.get("size_px") or []]
+        box = None if op.get("box_px") is None else [int(v) for v in op["box_px"]]
+    except (TypeError, ValueError):
+        raise ArtworkError("a resize needs at_px [row, column] and size_px [rows, columns] in whole artwork pixels") from None
+    if len(at) != 2 or len(size) != 2 or (box is not None and len(box) != 4):
+        raise ArtworkError("a resize needs at_px [row, column] and size_px [rows, columns] in whole artwork pixels")
+    if min(size) < 1:
+        raise ArtworkError("the new size must be at least 1 x 1 pixel")
+    if max(size) > MAX_SCALE_SIZE:
+        raise ArtworkError("the new size is larger than the artwork")
+    out: dict[str, Any] = {"op": "scale_region", "at_px": at, "size_px": size}
+    if box is not None:
+        out["box_px"] = box
+    if op.get("fill") is not None:
+        out["fill"] = "#%02X%02X%02X" % parse_hex(op["fill"])
+    return out
+
+
+def plan_scale(image: np.ndarray, op: dict[str, Any], frame_hex: str | None, mm_per_pixel: float,
+               summarize: bool = True) -> tuple[np.ndarray, np.ndarray, dict[str, Any], dict[str, Any] | None]:
+    """(after, changed pixels: the region's old and new place, selection, change) of a resize."""
+
+    mask, selection = select_region(image, frame_hex, op["at_px"], op.get("box_px"), mm_per_pixel)
+    color = selection["color"]
+    r0, c0, r1, c1 = selection["bbox_px"]
+    old_h, old_w = r1 - r0, c1 - c0
+    new_h, new_w = op["size_px"]
+    if [new_h, new_w] == [old_h, old_w]:
+        raise ArtworkError("the region was not resized")
+    h, w = image.shape[:2]
+    t0, l0, t1, l1 = scale_placement([r0, c0, r1, c1], [new_h, new_w])
+    if t0 < 0 or l0 < 0 or t1 > h or l1 > w:
+        raise ArtworkError("the resized region would leave the artwork; make it smaller or move it away from the edge first")
+    crop = mask[r0:r1, c0:c1]
+    filled_crop = region_with_holes(crop)
+    rows, cols = scale_source(old_h, new_h), scale_source(old_w, new_w)
+    dest_filled_crop = filled_crop[np.ix_(rows, cols)]
+    dest_region_crop = crop[np.ix_(rows, cols)]
+    pieces = region_count(dest_region_crop)
+    if pieces != 1:
+        raise ArtworkError(f"at {new_w} x {new_h} px the region would break into {pieces} pieces; choose a larger size")
+    old_filled = np.zeros_like(mask)
+    old_filled[r0:r1, c0:c1] = filled_crop
+    dest = np.zeros_like(mask)
+    dest[t0:t1, l0:l1] = dest_filled_crop
+    frame = frame_hex.upper() if frame_hex else None
+    if frame and (_frame_mask(image, frame_hex) & dest).any():
+        raise ArtworkError("the resized region would cover the frame padding around the artwork; keep it inside the artwork")
+    exposed = old_filled & ~dest
+    options = move_fill_options(image, frame_hex, old_filled)  # the colors around the region's outline
+    fill = op.get("fill") or options["auto"]
+    if exposed.any():
+        if fill is None:
+            raise ArtworkError("the region is surrounded by more than one color; choose the color for the area it no longer covers")
+        if fill == color:
+            raise ArtworkError(f"the area the region no longer covers cannot keep its own color {color}; choose another fill")
+        if fill == frame:
+            raise ArtworkError(f"{frame_hex} is the frame color reserved for the padding; choose another fill")
+    after = image.copy()
+    if exposed.any():
+        after[exposed] = parse_hex(fill)
+    source = image[r0:r1, c0:c1][np.ix_(rows, cols)]  # the copied pixels (the region and what it encloses)
+    after[t0:t1, l0:l1][dest_filled_crop] = source[dest_filled_crop]
+    changed = old_filled | dest
+    selection = {**selection, "scale_size_px": [new_h, new_w], "scale_bbox_px": [t0, l0, t1, l1],
+                 "fill": fill if exposed.any() else None}
+    if not summarize:
+        return after, changed, selection, None
+    inside = artwork_area(image, frame_hex)
+    covered = dest & ~old_filled
+    covered_colors = sorted({hex_color(tuple(int(v) for v in c)) for c in unique_colors(image[covered])}) if covered.any() else []
+    enclosed_before = sorted({hex_color(tuple(int(v) for v in c)) for c in unique_colors(image[old_filled & ~mask])}) if (old_filled & ~mask).any() else []
+    enclosed_after = {hex_color(tuple(int(v) for v in c)) for c in unique_colors(source[dest_filled_crop & ~dest_region_crop])} if (dest_filled_crop & ~dest_region_crop).any() else set()
+    involved = sorted({color, *covered_colors, *enclosed_before, *([fill] if exposed.any() else [])})
+    before_colors = {hex_color(tuple(int(v) for v in c)) for c in unique_colors(image[inside])}
+    after_colors = {hex_color(tuple(int(v) for v in c)) for c in unique_colors(after[inside])}
+    regions_before = {c: region_count(_color_mask(image, parse_hex(c)) & inside) for c in involved}
+    regions_after = {c: region_count(_color_mask(after, parse_hex(c)) & inside) for c in involved}
+    same_after = _color_mask(after, parse_hex(color)) & inside
+    labels = ndimage.label(same_after, structure=FOUR)[0]
+    dest_region = np.zeros_like(mask)
+    dest_region[t0:t1, l0:l1] = dest_region_crop
+    merged = bool(np.isin(labels[same_after & ~dest], np.unique(labels[dest_region])).any())
+    change = {"from": color, "from_colors": sorted({color, *covered_colors}), "to": "mixed",
+              "to_colors": sorted({color, *enclosed_before, *([fill] if exposed.any() else [])}),
+              "pixels": int(np.any(image != after, axis=2).sum()), "size_before_px": [old_h, old_w], "size_px": [new_h, new_w],
+              "scale": [round(new_h / old_h, 4), round(new_w / old_w, 4)], "bbox_px": [t0, l0, t1, l1],
+              "fill": fill if exposed.any() else None, "fill_chosen": op.get("fill") is not None, "fill_auto": options["auto"],
+              "exposed_px": int(exposed.sum()), "covered_px": int((covered & ~_color_mask(image, parse_hex(color))).sum()),
+              "covered_colors": covered_colors, "region_px_before": int(mask.sum()), "region_px_after": int(dest_region_crop.sum()),
+              "enclosed_colors": enclosed_before, "enclosed_colors_lost": sorted(set(enclosed_before) - enclosed_after),
+              # neighbours the resized region cut into more pieces (it is painted over them)
+              "split_colors": sorted(c for c in covered_colors if c != color and regions_after[c] > regions_before[c]),
+              "palette_size_before": len(before_colors), "palette_size_after": len(after_colors),
+              "colors_removed": sorted(before_colors - after_colors), "colors_added": sorted(after_colors - before_colors),
+              "regions_before": regions_before, "regions_after": regions_after,
+              "merged_with_adjacent_regions": int(merged)}
+    return after, changed, selection, change
+
+
+def region_runs(mask: np.ndarray) -> dict[str, Any]:
+    """A region for drawing in the browser: its box and, per row, the [first, end) column runs (relative to the box)."""
+
+    r0, c0, r1, c1 = _bbox(mask)
+    crop = mask[r0:r1, c0:c1]
+    padded = np.zeros((crop.shape[0], crop.shape[1] + 2), np.int8)
+    padded[:, 1:-1] = crop
+    edges = np.diff(padded, axis=1)
+    starts, ends = np.nonzero(edges == 1), np.nonzero(edges == -1)
+    runs = np.stack([starts[0], starts[1], ends[1]], axis=1).tolist() if starts[0].size else []
+    return {"bbox_px": [r0, c0, r1, c1], "runs": runs}
+
+
+class RegionIndex:
+    """Every 4-connected same-color region of one artwork, labelled once: a click then only reads its region's
+    box instead of re-labelling the whole image.  Built from the exact pixels; valid for exactly those pixels
+    (the caller keys it by the artwork's pixel hash, so any edit, undo or redo uses a new index)."""
+
+    def __init__(self, image: np.ndarray, frame_hex: str | None) -> None:
+        self.shape = image.shape[:2]
+        self.frame = frame_hex.upper() if frame_hex else None
+        self.packed = _packed(image)
+        self.labels = np.zeros(self.shape, np.int32)
+        colors, inverse = np.unique(self.packed.ravel(), return_inverse=True)
+        inverse = inverse.reshape(self.shape)
+        self.label_color: list[int] = [0]  # label -> index into colors (label 0 unused)
+        self.regions_of_color = np.zeros(len(colors), np.int64)
+        self.pixels_of_color = np.bincount(inverse.ravel(), minlength=len(colors))
+        for index in range(len(colors)):
+            lab, n = ndimage.label(inverse == index, structure=FOUR)
+            if n:
+                self.labels[lab > 0] = lab[lab > 0] + (len(self.label_color) - 1)
+                self.label_color.extend([index] * n)
+            self.regions_of_color[index] = n
+        self.colors = colors
+        self.slices = ndimage.find_objects(self.labels)  # label - 1 -> (row slice, col slice)
+        self.sizes = np.bincount(self.labels.ravel(), minlength=len(self.label_color))
+
+    def hex(self, value: int) -> str:
+        return "#%06X" % int(value)
+
+    def select(self, at_px: Any, box_px: Any = None, mm_per_pixel: float = 1.0) -> tuple[np.ndarray, list[int], dict[str, Any]]:
+        """The same region and description as ``select_region`` (identical pixels and fields), as a mask cropped
+        to its box: (mask crop, [r0, c0, r1, c1], info)."""
+
+        height, width = self.shape
+        try:
+            row, col = (int(v) for v in at_px)
+        except (TypeError, ValueError):
+            raise ArtworkError("at_px must be [row, column] in artwork pixels") from None
+        if not (0 <= row < height and 0 <= col < width):
+            raise ArtworkError(f"point {[row, col]} is outside the {height} x {width} artwork")
+        box = check_box(np.empty((height, width, 0)), box_px)
+        label = int(self.labels[row, col])
+        color = self.hex(self.packed[row, col])
+        if self.frame and color == self.frame:
+            raise ArtworkError("that point is in the frame padding around the artwork (never visible); click inside the artwork")
+        rs, cs = self.slices[label - 1]
+        whole_px = int(self.sizes[label])
+        if box is None:
+            bbox = [rs.start, cs.start, rs.stop, cs.stop]
+            crop = self.labels[rs, cs] == label
+        else:
+            r0, c0, r1, c1 = box
+            if not (r0 <= row < r1 and c0 <= col < c1):
+                raise ArtworkError("the clicked point is outside the limit box")
+            # the region limited to the box: the same-color pixels of this region inside the box, re-connected there
+            a0, b0, a1, b1 = max(r0, rs.start), max(c0, cs.start), min(r1, rs.stop), min(c1, cs.stop)
+            lab, _ = ndimage.label(self.labels[a0:a1, b0:b1] == label, structure=FOUR)
+            part = lab == lab[row - a0, col - b0]
+            rows, cols = np.nonzero(part)
+            bbox = [a0 + int(rows.min()), b0 + int(cols.min()), a0 + int(rows.max()) + 1, b0 + int(cols.max()) + 1]
+            crop = part[bbox[0] - a0:bbox[2] - a0, bbox[1] - b0:bbox[3] - b0]
+        full = np.zeros(self.shape, bool)
+        full[bbox[0]:bbox[2], bbox[1]:bbox[3]] = crop
+        pixels = int(crop.sum())
+        index = self.label_color[label]
+        info = {
+            "color": color, "at_px": [row, col], "box_px": list(box) if box else None,
+            "pixels": pixels, "area_mm2": round(float(pixels) * mm_per_pixel**2, 3), "bbox_px": bbox,
+            "regions_of_color": int(self.regions_of_color[index]), "pixels_of_color": int(self.pixels_of_color[index]),
+            "limited_by_box": bool(box is not None and whole_px != pixels), "whole_region_pixels": whole_px,
+            "region_sha256": mask_sha256(full),
+        }
+        return crop, bbox, info
+
+    def fill_options(self, crop: np.ndarray, bbox: list[int]) -> dict[str, Any]:
+        """``move_fill_options`` of the region, computed on its box plus one pixel only (same result)."""
+
+        height, width = self.shape
+        r0, c0, r1, c1 = bbox
+        a0, b0, a1, b1 = max(r0 - 1, 0), max(c0 - 1, 0), min(r1 + 1, height), min(c1 + 1, width)
+        mask = np.zeros((a1 - a0, b1 - b0), bool)
+        mask[r0 - a0:r1 - a0, c0 - b0:c1 - b0] = crop
+        ring = ndimage.binary_dilation(mask, structure=FOUR) & ~mask
+        values, counts = np.unique(self.packed[a0:a1, b0:b1][ring], return_counts=True)
+        rows = sorted(({"hex": self.hex(v), "pixels": int(n)} for v, n in zip(values, counts)), key=lambda r: (-r["pixels"], r["hex"]))
+        around = [r for r in rows if r["hex"] != self.frame]
+        return {"around": around, "touches_frame": len(around) != len(rows), "auto": around[0]["hex"] if len(rows) == 1 and around else None}
+
+    @staticmethod
+    def runs(crop: np.ndarray, bbox: list[int]) -> dict[str, Any]:
+        """``region_runs`` of the cropped region."""
+
+        out = region_runs(np.pad(crop, 1))  # padded so the crop's own box is found again
+        r0, c0 = bbox[0], bbox[1]
+        b = out["bbox_px"]
+        return {"bbox_px": [b[0] - 1 + r0, b[1] - 1 + c0, b[2] - 1 + r0, b[3] - 1 + c0], "runs": out["runs"]}
 
 
 # -- composition: fit the subject to the artwork aperture -----------------------------------------

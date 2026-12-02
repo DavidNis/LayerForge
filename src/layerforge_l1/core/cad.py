@@ -70,6 +70,20 @@ _trace_cache: OrderedDict[tuple, BaseGeometry] = OrderedDict()
 _trace_lock = threading.Lock()
 
 
+def exporter_info(simplify_mm: float = DEFAULT_SIMPLIFY_MM) -> dict[str, Any]:
+    """The libraries and settings that turn a stack into its CAD files.  Recorded with every export so a later
+    export from the same stack (STEP on request, D-V3-064) can refuse when they differ instead of silently
+    producing other geometry."""
+
+    import cadquery as cq
+    import OCP
+    import shapely
+
+    return {"cadquery": cq.__version__, "ocp": getattr(OCP, "__version__", None), "shapely": shapely.__version__,
+            "opencv": cv2.__version__, "simplify_mm": simplify_mm, "stl_tolerance_mm": STL_TOLERANCE_MM,
+            "stl_angular_tolerance_rad": STL_ANGULAR_TOLERANCE}
+
+
 def clear_cache() -> None:
     with _trace_lock:
         _trace_cache.clear()
@@ -400,6 +414,7 @@ def export_stack(
                                          "raster_mm": list(stack.grid.raster_mm),
                                          "edge_correction_mm_per_side": list(stack.grid.edge_mm)}),
         "simplify_mm": simplify_mm,
+        "exporter": exporter_info(simplify_mm),
         "stl_tolerance_mm": STL_TOLERANCE_MM,
         "stl_angular_tolerance_rad": STL_ANGULAR_TOLERANCE,
         **({} if step else {"step_exported": False}),

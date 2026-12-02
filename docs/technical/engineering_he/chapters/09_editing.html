@@ -1,0 +1,58 @@
+<h1>עריכה: האיור, הלוחות ויומנים שאפשר להריץ מחדש</h1>
+<p>במערכת יש שני עורכים שונים, וההבחנה ביניהם עקרונית:</p>
+<table class="t">
+<tr><th style="width:18%"></th><th>עורך האיור (<code>core/artwork.py</code>)</th><th>עורך הלוחות (<code>core/editing.py</code>, <code>core/review.py</code>)</th></tr>
+<tr><td>מה הוא משנה</td><td>את <b>היעד</b>: האיור בפלטה מדויקת שהמתכנן משחזר</td><td>את <b>הגאומטריה של הלוחות</b>: מסכות או פוליגונים</td></tr>
+<tr><td>מה הוא לא משנה</td><td>לוחות, ואת תמונת המקור</td><td>את היעד, אלא אם המשתמש מאשר במפורש (<code>accept_artwork</code>)</td></tr>
+<tr><td>אחרי עריכה</td><td>צריך לתכנן מחדש, <b>ורק בפעולה מפורשת</b> ("Plan sheets from this artwork")</td><td>ולידציה מיידית. המתכנן לא רץ שוב</td></tr>
+<tr><td>יומן</td><td><span class="ltr">artwork/edits.json</span>: hash של הפיקסלים שהשתנו בכל עריכה</td><td>בלוק <code>review</code> במניפסט, עם operands שמועתקים לתיקייה</td></tr>
+</table>
+<p>תמונת המקור <b>אף פעם</b> לא משתנה. היא מועתקת ל־<code>source/</code> בייבוא, ושני העורכים לא כותבים אליה.</p>
+
+<h2>בחירת אזור: רכיב קשירות 4, תיבת הגבלה ובחירה מרובה</h2>
+<pre class="code" data-file="src/layerforge_l1/core/artwork.py" data-lines="156-178"></pre>
+<p>"אזור" בעורך האיור הוא רכיב־4 של צבע מדויק אחד, באותה הגדרה של <code>source_regions_4</code> ב־intake ושל אזורי המקור במתכנן (D-V3-039). <b>תיבת הגבלה</b> חותכת את מסכת הצבע לתיבה <b>לפני</b> התיוג. כך אפשר לבחור חלק אחד מאזור קשיר, למשל רגל אחת של מכנסיים כשהמכנסיים הם אזור אחד. בבחירה מרובה הקוד מאחד את המסכות, ו<b>מסיר כפילויות לפי hash של המסכה</b>, כך שאזור שנבחר פעמיים נספר פעם אחת (<span class="ref" data-sym="def select_regions">src/layerforge_l1/core/artwork.py:250</span>). Shift+Click מסיר אזור שכבר בחור ומכיל את הנקודה, או מוסיף אזור חדש (<code>toggle_region</code>).</p>
+
+<h2>יומן שאפשר להריץ מחדש: hash לכל עריכה</h2>
+<pre class="code" data-file="src/layerforge_l1/core/artwork.py" data-lines="563-575"></pre>
+<p>כל רשומה ביומן שומרת את הצבע שהוחלף, ואת <span class="m">\mathrm{SHA256}(\mathrm{packbits}(\text{mask}))</span> של הפיקסלים <b>שהשתנו בדיוק</b>. ריצה חוזרת מ־<code>base.png</code> מחשבת מחדש כל עריכה, ובודקת שהיא בחרה <b>אותם פיקסלים בדיוק</b>. אחרת היא נכשלת עם שגיאה מפורשת. כך <code>verify</code> מוכיח ש־<code>current.png</code> נגזר מהבסיס ומהיומן. undo ו־revert מריצים מחדש רק את תחילת היומן. <b>מזהה תצוגה מקדימה</b>, <span class="m">\mathrm{SHA256}([\text{current\_sha},\ op])</span> (<span class="ref" data-sym="def preview_id">src/layerforge_l1/core/artwork.py:410</span>), מבטיח שלחיצה על Apply מחילה בדיוק את התצוגה שהמשתמש ראה, על אותו איור.</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> זה דפוס של <b>event sourcing</b>. המצב, כלומר <code>current.png</code>, הוא תוצאה של בסיס ורצף אירועים. ה־hash של כל אירוע הוא נקודת ביקורת שמגלה סטייה כבר באירוע הראשון שבו היא קורית: שינוי קוד, גרסת ספרייה או קובץ שנפגע.</div>
+
+<h2>קווים, עקומות ו"סגירת פער": רסטריזציה מדויקת</h2>
+<pre class="code" data-file="src/layerforge_l1/core/artwork.py" data-lines="305-331"></pre>
+<p>אלגוריתם הרסטריזציה כתוב בקוד הפרויקט ולא בספריית ציור. פיקסל נצבע אם מרכזו נמצא במרחק של עד <span class="m">r=\max(w/2,\ r_{\min})</span> מהקו השבור. המרחק מחושב בנוסחת ההטלה החסומה של סעיף 3.11, ורק בתיבה החוסמת של כל מקטע. עוד נקודות חשובות:</p>
+<ul>
+<li><b>אין אנטי־אליאסינג.</b> פיקסל נצבע או לא נצבע, ולכן הצבע החדש היחיד שיכול להיכנס לפלטה הוא הצבע שנבחר.</li>
+<li><b>דטרמיניזם:</b> עקומת בזייה נדגמת ב־64 מקטעים קבועים, ולכן ריצה חוזרת נותנת אותם ביטים בדיוק.</li>
+<li><b>גרסת רסטריזציה:</b> <code>STROKE_RASTERS = {1: 0.5, 2: 0.7072}</code>. כל קו חדש נשמר עם <code>stroke_raster: 2</code>. קו שנשמר בלי המפתח נוצר בגרסה 1, ולכן הוא מורץ מחדש ברדיוס 0.5 ומקבל בדיוק את הפיקסלים המקוריים שלו (<span class="ref" data-sym="def _as_logged">src/layerforge_l1/core/artwork.py:554</span>). הסיבה מפורטת בפרק 10.</li>
+<li><b>מכחול</b> הוא קו שנחתך עם האזורים הבחורים (<code>clip_regions</code>). כך שום פיקסל מחוץ להם לא משתנה.</li>
+<li><b>סגירת פער</b> (Close gap): כל אחת משתי הנקודות שהמשתמש לחץ "נמשכת" לפיקסל הקרוב ביותר בצבע הקו, במרחק של עד 2 מ״מ. בשוויון מרחקים נבחרת השורה הנמוכה, ואז העמודה הנמוכה (<code>np.lexsort</code>). אם אין פיקסל כזה, או ששתי הנקודות נמשכו לאותו פיקסל, זו שגיאה. הקוד לא מנחש (<span class="ref" data-sym="def snap_to_color">src/layerforge_l1/core/artwork.py:334</span>).</li>
+</ul>
+<h3>איך קו מחלק אזור לשניים</h3>
+<figure><img class="w100" src="fig/art_split.png"><figcaption>איור 9.1: הפונקציות האמיתיות על איור של 60×90 פיקסלים: <code>stroke_mask</code> עם בזייה מעוקבת (<code>centre_line</code>, רוחב פיקסל), אחרי זה <code>region_count</code>, ואז <code>select_region</code> ו־<code>recolor</code> בנקודה (50, 20).</figcaption></figure>
+<p><span class="tag obs">OBSERVED</span> לפני הקו היה 1 אזור לבן. הקו צבע 110 פיקסלים, ואחריו יש <b>2</b> אזורים לבנים. המילוי בנקודה (50, 20) צבע רק את החלק השמאלי, 1,700 פיקסלים. <span class="tag derived">ANALYSIS</span> אין כאן "גבול נסתר" או מבנה נתונים נוסף. החלוקה נובעת <b>רק מהפיקסלים</b> ומקשירות 4. זה בדיוק מה שמבטיח שהמתכנן יראה את אותם שני אזורים: הוא מתייג אזורי מקור באותה קשירות. הרדיוס המינימלי <span class="m">\sqrt2/2</span> מבטיח שהקו עצמו יהיה אזור אחד (סעיף 3.3).</p>
+
+<h2>סשן עבודה: עריכות שעוד לא נשמרו</h2>
+<p>עריכות שעוד לא נשמרו נשמרות בתיקייה <span class="ltr">artwork/session/</span>, ולכן הן שורדות רענון של הדף והפעלה מחדש של השרת. Undo ו־Redo עוברים על עריכות בודדות. Redo חייב לשנות בדיוק את אותם פיקסלים כמו בפעם הראשונה. "Save Changes" מריץ את כל העריכות של הסשן מחדש על האיור השמור, בודק כל אחת מול הפיקסלים שנרשמו לה, ומוסיף את כולן ליומן בכתיבה אחת, עם מזהה <code>batch</code> משותף. כל עוד יש עריכות שלא נשמרו, השרת מסרב לתכנון, לייצוא ערכה, לשינוי גודל ולהרצת intake מחדש. הודעת הסירוב היא "save or discard first" (D-V3-039, 2026-11-02).</p>
+
+<h2>תכנון מחדש מאיור ערוך</h2>
+<p>התכנון מחדש הוא עבודת רקע. <code>propose</code> רץ שוב עם אותו מקור, אותן הגדרות ואותן החלטות על פרטים, אבל עם <code>artwork=</code>. <code>use_edited_target</code> מחליפה את היעד ומודדת מחדש. המתכנן עצמו לא משתנה. ההצעה הקודמת עוברת ל־<code>attempts/attempt_NN_artwork</code>, והקובץ <code>artwork_check.json</code> מתעד את מספר הלוחות <b>שנמדד</b> לפני ואחרי. <span class="tag doc">DOCUMENTED</span> מספר לוחות קטן יותר אינו מובטח. בזוג, צביעה מחדש של כמה אזורים הורידה את מספר הלוחות מ־16 ל־15, וההערה בתיעוד היא "a measured result for this case only". כל עוד האיור הערוך שונה מהאיור שממנו תוכננו הלוחות הקיימים, ייצוא ערכה חסום, בשרת ובממשק.</p>
+
+<h2>עורך הלוחות: פעולות בוליאניות על גאומטריה</h2>
+<p>הפעולות: <code>reorder, move, recolor, thickness, rim, add, subtract, fill_hole, remove_island, bridge, merge, split, accept_artwork</code> (<span class="ref" data-sym="EDIT_OPS = (">src/layerforge_l1/core/editing.py:46</span>). הפעולה המרכזית בוליאנית:</p>
+<div class="mb">\texttt{add}:\ M'=M\cup R,\qquad \texttt{subtract}:\ M'=M\setminus R</div>
+<p><span class="m">R</span> הוא אזור: צורה בסיסית במ״מ (עיגול, אליפסה, מלבן מעוגל, פוליגון), "מוט" (<code>bar</code>), "קו" (<code>stroke</code>), או מסכת PNG. בדיוק <b>raster</b> הצורה עוברת רסטריזציה לרשת. בדיוק <b>vector</b> הלוח מקבל <code>geometry</code> מדויקת: המסכה מומרת לפוליגונים כמו ב־CAD, ואז מתבצעת הפעולה הבוליאנית ב־Shapely. מאותו רגע כל עריכה של הלוח נעשית על הגאומטריה, וה־<code>retained</code> נשמר רק כרסטר שלה (D-V3-028).</p>
+<h3>מחברים מסוג קו ועקומה</h3>
+<pre class="code" data-file="src/layerforge_l1/core/editing.py" data-lines="197-207"></pre>
+<p>מחבר הוא קו מרכזי, ישר או בזייה מעוקבת, שעובר <code>buffer(w/2)</code> עם קצה עגול או שטוח ופינות עגולות. כלומר, סכום מינקובסקי של הקו עם דיסק. הוא מוחל כפעולת <code>add</code> רגילה. לכן כל המנגנון הקיים חל עליו: ולידציה, אישור שינוי נראה, undo וייצוא CAD.</p>
+<h3>מסכות נראות שנגזרות מחדש וסיווג עריכות</h3>
+<p>אחרי כל עריכה, <code>_rebuild</code> מחשב מחדש את כל מסכות <code>visible</code> לפי הכלל שהמתכנן מקיים: החומר הקדמי ביותר בתוך שטח האיור, בלי המסגרת (<span class="ref" data-sym="def visible_masks">src/layerforge_l1/core/editing.py:64</span>). <code>change_summary</code> משווה את המבט הקדמי לפני העריכה ואחריה, ומסווג אותה:</p>
+<table class="t">
+<tr><th>סיווג</th><th>תנאי</th></tr>
+<tr><td class="l">visible_artwork</td><td>לפחות פיקסל אחד במבט הקדמי שינה צבע</td></tr>
+<tr><td class="l">visible_subgrid_geometry</td><td>אין שינוי ברמת הפיקסל, אבל שטח וקטורי נראה השתנה</td></tr>
+<tr><td class="l">artwork_reference</td><td>היעד שאושר השתנה (<code>accept_artwork</code>)</td></tr>
+<tr><td class="l">hidden_geometry</td><td>החומר השתנה רק במקומות נסתרים</td></tr>
+<tr><td class="l">physical_parameters</td><td>השתנו רק צבע, עובי או שפה</td></tr>
+</table>
+<p>עריכה שמפרה כלל פיזי <b>מבוצעת</b> כמו שביקשו, נשמרת כ־<code>DRAFT_INVALID</code> ומדווחת. היא אף פעם לא "מתוקנת" אוטומטית (D-V3-027). כדי ששינוי נראה מכוון יעבור ולידציה, צריך פעולה מפורשת, <code>accept_artwork</code>. היא רושמת את המבט הקדמי החדש כיעד המאושר, ותמונת המקור נשארת בבסיס. <code>check_edit</code> מריץ את אותה עריכה "על יבש": הוא מחזיר את הסיווג ואת תוצאת הוולידציה ולא שומר כלום (<span class="ref" data-sym="def check_edit">src/layerforge_l1/core/review.py:146</span>).</p>

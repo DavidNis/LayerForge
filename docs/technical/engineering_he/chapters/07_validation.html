@@ -1,0 +1,56 @@
+<h1>ולידציה ואילוצים גאומטריים</h1>
+<p>הולידציה <b>נפרדת</b> מהמתכנן ואינה סומכת עליו. ההחלטה הזאת מתועדת: "The existing validator is reused unchanged to check the planner's output" (<span class="ref" data-sym="existing validator is reused unchanged">src/layerforge_l1/reveal_planner.py:19</span>). אותן פונקציות רצות בשלוש נקודות בצינור: אחרי התכנון (<code>propose</code>), אחרי כל עריכה (<code>review.apply_to_project</code>), ועל המסכות שמחושבות מה־STL אחרי ייצוא (<code>revalidate_cad</code>).</p>
+
+<h2>הבדיקות של כל לוח</h2>
+<pre class="code" data-file="src/layerforge_l1/core/validation.py" data-lines="51-77"></pre>
+<p>לוח עובר רק אם <b>ארבעה</b> תנאים מתקיימים יחד. שאר השדות בדוח הם מידע בלבד:</p>
+<table class="t">
+<tr><th style="width:25%">בדיקה</th><th>מה נבדק</th><th>חומרה</th></tr>
+<tr><td>קשירות 4</td><td>כל החומר הוא רכיב־4 יחיד</td><td>חוסם</td></tr>
+<tr><td>רוחב 1.2 מ״מ</td><td>אין ליבה יתומה אחרי שחיקה ב־<span class="m">k</span></td><td>חוסם</td></tr>
+<tr><td>היקף שלם</td><td><span class="m">P\subseteq M</span></td><td>חוסם</td></tr>
+<tr><td>הנראה בתוך החומר</td><td><span class="m">V\subseteq M</span></td><td>חוסם</td></tr>
+<tr><td>אזהרות "דקורטיבי דק"</td><td>רכיב נראה שאין בו פיקסל ליבה אחד</td><td>אזהרה</td></tr>
+<tr><td>פתחים צרים מ־0.8 מ״מ</td><td>רכיב־4 של חור שנעלם כולו בפתיחה ב־0.8 מ״מ</td><td>אבחון בלבד</td></tr>
+<tr><td>מספר חורים</td><td>contours פנימיים (<code>RETR_CCOMP</code>)</td><td>מידע</td></tr>
+</table>
+
+<h2>audit_edge_connectivity: חומר צף</h2>
+<p>הפונקציה סופרת רכיבים־4 ורכיבים־8. היא מזהה רכיבים שנוגעים בשולי התמונה ורכיבים "יתומים" שלא נוגעים (<span class="ref" data-sym="def audit_edge_connectivity">src/layerforge_l1/connectivity_repair.py:82</span>). לוח עובר אם יש בו <b>רכיב־4 אחד בדיוק</b>. מאחר שהפס ההיקפי הוא חומר מלא שנוגע בשולי התמונה, רכיב יחיד פירושו שכל החומר מחובר לפס.</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> הדוח מחשב גם רכיבים־8, וזה עוזר לאבחן. אם יש רכיב־8 אחד אבל יותר מרכיב־4 אחד, החיבור היחיד הוא <b>אלכסוני</b>, כמו בסעיף 3.3. <span class="tag doc">DOCUMENTED</span> הבדיקה <code>test_diagonal_only_contact_is_a_floating_island</code> נכתבה במקום בדיקה ישנה שקראה דוח "diagonal-only orphan" של השועל (<span class="ltr">tests/REMOVED_TESTS.md</span>).</div>
+
+<h2>audit_connection_width: מבחן הרוחב</h2>
+<pre class="code" data-file="src/layerforge_l1/connectivity_repair.py" data-lines="152-165"></pre>
+<p>האלגוריתם, בסימון של פרק 3:</p>
+<pre class="pseudo">core      = erode(M, K_ellipse(k))                     # k from _width_parameters
+labels    = connected_components_4(core)
+anchored  = { l : labels == l touches perimeter P }
+orphans   = all labels - anchored                      # FAIL if non-empty
+restored  = dilate(anchored_core, K) AND M             # diagnostic only
+for each 4-component C of the visible mask V:
+    if C has no core pixel          -> thin_decorative  (warning)
+    elif C overlaps an orphan core  -> structural_bottleneck_visible
+    else                            -> structurally_supported
+for each orphan:  largest odd k' &lt;= k with an anchored core touching it   (discrete width)</pre>
+<p>הסטטוס הוא PASS אם ורק אם אין ליבה יתומה. כל השאר אבחון (<span class="ref" data-sym="passed = not orphan_core">src/layerforge_l1/connectivity_repair.py:301</span>). בקוד יש החלטה מפורשת לא להכשיל לוח רק בגלל "דקורטיבי דק". הנימוק: רכיב נראה ש<b>אין לו ליבה בכלל</b> אינו נושא עומס ("Visible components that do not survive erosion are reported separately as thin decorative artwork, not mislabeled as load-bearing failures").</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>למה ליבה יתומה ולא "חומר שלא שוחזר".</b> חומר דק ש<b>אין בו ליבה</b>, כמו קצה קו, מחובר פיזית ללוח, והוא בעיה רק אם הוא כבד או ארוך. ליבה יתומה פירושה שקיים חלק <b>רחב</b>, כלומר בעל מסה, שהחיבור היחיד שלו להיקף צר מהסף. זה המצב ששובר הדפסה: גוש שתלוי בחוט. סעיף 3.4 מראה זאת על הדוגמה הזעירה: הגוש שתלוי בצוואר של 2 פיקסלים יוצא ליבה יתומה של 7 פיקסלים.</div>
+<p>הדוח כולל לכל ליבה יתומה את <b>הגרעין הגדול ביותר שעבר</b>, את החוסר בפיקסלים ובמ״מ, ואת הסיווג: <code>VISIBLE_ARTWORK_STRUCTURAL_BOTTLENECK</code> אם הליבה חופפת לפיקסלים נראים, אחרת <code>HIDDEN_RETAINED_MATERIAL_...</code>. סעיף 3.5 מראה את ערכי המדידה על מוטות שרוחבם ידוע.</p>
+
+<h2>בדיקות על כל הערימה</h2>
+<pre class="code" data-file="src/layerforge_l1/core/validation.py" data-lines="136-161"></pre>
+<ul>
+<li><b>שחזור:</b> המבט הקדמי מושווה ליעד בכל שטח האיור, בלי הפס ההיקפי ובלי המסגרת. ההשוואה חייבת לתת 0.</li>
+<li><b>מסכות נראות:</b> לכל פיקסל שמסומן נראה, ה־visible של הלוח חייב להתאים ללוח שמופיע בו בפועל.</li>
+<li><b>צבעים חוזרים</b> ו<b>גובה הרכבה</b> (<code>assembly_z_mm</code>) מדווחים, אבל אינם תנאי מעבר.</li>
+</ul>
+
+<h2>בדיקות וקטוריות על גאומטריה מדויקת</h2>
+<p>לוח שנערך בדיוק וקטורי (פרק 9) חייב לעבור גם את <code>vector_sheet_checks</code>, שהן הגרסה הרציפה של אותם כללים, עם אותו סף של 1.2 מ״מ (<span class="ref" data-sym="def vector_sheet_checks">src/layerforge_l1/core/validation.py:90</span>):</p>
+<div class="mb">\text{pass}\iff G\ \text{valid}\ \wedge\ |\mathrm{parts}(G)|=1\ \wedge\ |B\setminus G|\le10^{-6}\ \wedge\ |G\setminus\square|\le10^{-6}</div><div class="mb">\wedge\ \ \forall c\in\mathrm{parts}(G\ominus D_{0.6}):\ c\cap B\neq\emptyset</div>
+<p>כאן <span class="m">B</span> הוא הפס ההיקפי במ״מ (<code>perimeter_band</code>), ו־<span class="m">\square</span> הוא ריבוע הלוח. <span class="tag derived">ANALYSIS</span> השחיקה הווקטורית מדויקת, ולכן הבדיקה הזאת <b>לא</b> סובלת מההגזמה של העיגול לפיקסלים (סעיף 3.5). אבל לוח וקטורי חייב לעבור <b>גם</b> את בדיקות הרסטר על הרסטר שלו (D-V3-028), ולכן ההגזמה ממשיכה להשפיע עליו.</p>
+
+<h2>מאתר הבעיות (Issue Inspector): איפה בדיוק הבעיה</h2>
+<p><code>core/issues.py</code> לא מחליט PASS או FAIL. הוא לוקח את תוצאות הבדיקות שכבר רצו ומציב אותן על הלוח, בקואורדינטות מדויקות. העיקרון המתועד הוא "no invented coordinates": בעיה שאין לה מיקום מדויק מוצגת בלי מיקום (D-V3-039, 2026-11-03). אחד האלגוריתמים כאן מאתר את <b>הצוואר</b> של חיבור צר (<span class="ref" data-sym="def _neck">src/layerforge_l1/core/issues.py:124</span>):</p>
+<pre class="code" data-file="src/layerforge_l1/core/issues.py" data-lines="124-144"></pre>
+<div class="mb">\text{thin}=M\setminus\big((\text{core}\oplus K)\cap M\big)</div><div class="mb">\text{neck}=\bigcup\{Q\in\mathrm{CC}_8(\text{thin}):\ Q\cap(\text{held}\oplus\boxplus)\neq\emptyset,\ \ Q\cap(\text{rest}\oplus\boxplus)\neq\emptyset\}</div>
+<p><span class="tag derived">ANALYSIS</span> "thin" הוא כל החומר שהפתיחה של אותו מבדק לא מגיעה אליו, כלומר כל מה שצר מהגרעין. מתוכו נבחרים רק הרכיבים שנוגעים <b>גם</b> בחומר המוחזק (סביב הליבה היתומה) <b>וגם</b> בשאר הלוח. זה הצוואר. כאן קשירות 8 מוצדקת, כי המטרה היא להציג אזור על המסך ולא להכריע על קשירות פיזית. הערכים "נמדד" ו"סף" שמוצגים הם הערכים של המבדק: הגרעין הגדול ביותר שעבר, מול הגרעין הנדרש ברשת. כך אין הצגה של מדידה רציפה מדויקת שלא באמת בוצעה.</p>

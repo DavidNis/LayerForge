@@ -1,0 +1,58 @@
+<h1>דוגמה מלאה: עין, ריס ונקודת אור</h1>
+<p>הדוגמה בפרק הזה עוקבת אחרי כל צעד של המתכנן על עין של דמות. האיור נבנה לצורך המסמך (<code>eye_image</code> ב־<span class="ltr">compute_examples.py</span>) והוא תוכנן ונבדק בקוד האמיתי: <code>plan_stack</code>, ואחריו <code>validate_stack</code> ו־<code>assess_printability</code>. גודל הלוח הוא 60 מ״מ בקנה מידה 1, כדי שהעין תתפוס הרבה פיקסלים: <span class="m">h=0.1042</span> מ״מ לפיקסל, וגרעין רוחב של <span class="m">k=13</span> פיקסלים, כלומר 1.354 מ״מ.</p>
+<figure><img class="w45" src="fig/eye_whole.png"><figcaption>איור 6.1: האיור כולו: רקע כחול, פנים בצבע עור, עין שחורה עם נקודת אור לבנה, וריס שחור דק.</figcaption></figure>
+<table class="t">
+<tr><th>פרט</th><th>מידה בפיקסלים</th><th>מ״מ</th><th>ביחס ל־1.2 מ״מ</th></tr>
+<tr><td>העין השחורה (אליפסה)</td><td>92×56</td><td>9.58×5.83</td><td>רחבה מספיק</td></tr>
+<tr><td>נקודת האור הלבנה (עיגול)</td><td>קוטר 13</td><td>1.35</td><td>מעט מעל הסף</td></tr>
+<tr><td>הריס השחור (קו)</td><td>עובי 6</td><td>0.625</td><td><b>דק מדי</b> לעמוד בעצמו</td></tr>
+</table>
+
+<h2>צעד 1: פלטה, אזורים ותאים</h2>
+<p><code>exact_index</code> מוצא 4 צבעים: #16100D (שחור), #60AEE5 (כחול), #FAF3E4 (לבן) ו־#FCB77F (עור). יש 5 אזורי מקור: הכחול, העור, העין, הריס ונקודת האור. העין והריס הם שני אזורים שחורים נפרדים, כי ביניהם יש עור. חלוקה לאריחים של 3.9 מ״מ (37 פיקסלים) נותנת <b>235 תאים</b>. <span class="tag obs">OBSERVED</span> אף אזור לא פוצל בין לוחות, ולכן אין תפרים.</p>
+
+<h2>צעד 2: closure</h2>
+<p>הסבב הראשון של closure עובר על הצבעים לפי סדר האינדקס שלהם.</p>
+<ul>
+<li><b>שחור, כש־<span class="m">\mathcal C=\emptyset</span>:</b> העין והריס הם איים בתוך העור. לוח שחור בקדמת הערימה יכיל רק את הפס ההיקפי ואותם (אין עוד שום דבר מכוסה), ולכן הם אינם מעוגנים. כל התאים השחורים נמחקים, והחשיפה ריקה.</li>
+<li><b>כחול:</b> הכחול נוגע בפס ההיקפי ורחב, ולכן נחשף <b>כולו</b>.</li>
+<li><b>לבן:</b> נקודת האור היא אי, והחשיפה ריקה.</li>
+<li><b>עור:</b> עכשיו <span class="m">\mathcal C</span> מכיל את הכחול. העור יכול להישען על חומר נסתר בשטח הכחול, וגם הוא נחשף כולו.</li>
+</ul>
+<p>בסבב השני השחור נחשף, כי עכשיו יש חומר נסתר בכל השטח של הכחול ושל העור, ואחריו הלבן. <span class="tag obs">OBSERVED</span> closure feasible, ב־4 לוחות round-robin. ה־beam מצא את אותם 4 לוחות ב־13 הערכות, ו־<code>eliminate_sheets</code> לא מחק אף לוח. הסדר מלפנים לאחור: <b>כחול ← עור ← שחור ← לבן</b>.</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> 4 הוא גם החסם התחתון, כי יש 4 צבעים. לכן כאן ה־beam מצא אופטימום מוכח.</div>
+
+<h2>צעד 3: המסכות של כל לוח, שלב אחר שלב</h2>
+<p>הסקריפט חישב מחדש את שלבי <span class="m">\mathrm{Struct}</span> לכל לוח מתוך הערימה הגמורה, ובדק שהתוצאה שווה למסכה שהמתכנן שמר. <span class="tag obs">OBSERVED</span> בכל ארבעת הלוחות <code>equals_retained = True</code>.</p>
+<h3>הלוח בעומק 1: עור</h3>
+<div class="mb">U_1=P\cup\underbrace{\mathrm{px}(\text{blue})}_{\mathcal C_1}\cup\underbrace{\mathrm{px}(\text{skin})}_{V_1}</div>
+<figure><img class="w100" src="fig/eye_stages_d1.png"><figcaption>איור 6.2: לוח העור, בחיתוך סביב העין (120×160 פיקסלים, 12.5×16.7 מ״מ). משמאל לימין: <span class="m">U</span> (אפור = לא מותר, כלומר חור); הליבה <span class="m">U\ominus K</span>; הליבה המעוגנת; התמיכה <span class="m">(A\oplus K)\cap U</span>; והלוח הסופי <span class="m">M=S\cup V</span>.</figcaption></figure>
+<p>העין, הריס ונקודת האור עוד לא נחשפו, ולכן הם מחוץ ל־<span class="m">U_1</span> וחייבים להיות <b>חורים</b> בלוח העור. <span class="tag obs">OBSERVED</span> <span class="m">|U_1|=327{,}234</span>, והליבה היא 325,007 פיקסלים, כולם מעוגנים. בתמיכה יש <b>46 פיקסלים פחות</b> מ־<span class="m">U_1</span>. אלה פס העור הצר בין חור העין לחור הריס: הגרעין, שרוחבו 1.35 מ״מ, לא נכנס שם. הפיקסלים האלה <b>נראים</b> (הם עור), ולכן <code>unsupported_pixels</code> בודקת אותם כבליטות. הם נמצאים עד <span class="m">n=\mathrm{round}(0.5/0.1042)=5</span> צעדים מהתמיכה, ולכן החשיפה עוברת. בלוח הסופי <span class="m">M_1=S\cup V_1</span> הם חוזרים, ו־<span class="m">|M_1|=|U_1|</span>.</p>
+
+<h3>הלוח בעומק 2: שחור, והחומר הנסתר</h3>
+<div class="mb">U_2=P\cup\mathrm{px}(\text{blue}\cup\text{skin})\cup V_2,\qquad V_2=\mathrm{px}(\text{eye}\cup\text{lash})</div>
+<figure><img class="w100" src="fig/eye_stages_d2.png"><figcaption>איור 6.3: הלוח השחור באותו חיתוך. <span class="m">U_2</span> הוא הכול חוץ מנקודת האור. בפאנל הימני, השחור המלא הוא החומר שנראה מלפנים (העין והריס), והפסים האלכסוניים הם חומר <b>נסתר</b> מאחורי לוח העור.</figcaption></figure>
+<p>כאן נמצא העיקר. העין והריס מחוברים להיקף בעזרת <b>חומר שחור נסתר</b>, כלומר כל השטח שמאחורי העור והכחול. <span class="tag obs">OBSERVED</span> בלוח השחור יש 331,663 פיקסלי חומר. רק 4,429 מהם נראים, ו־327,234 נסתרים. לוח העור מסתיר אותם, ורואים מהם רק את החלק שמופיע דרך החורים בלוח העור.</p>
+<div class="box impl"><span class="tag obs">OBSERVED</span> <b>מה היה קורה בלי החומר הנסתר.</b> בניתי לוח שחור שבו יש רק הפס ההיקפי ופיקסלי העין והריס הנראים, והרצתי עליו את אותו ולידטור. התוצאה: <code>four_neighbor = FAIL</code>. יש 3 רכיבים־4, מתוכם 2 יתומים (העין והריס), שמכילים 4,429 פיקסלים. גם מבחן הרוחב נכשל (<code>CONFLICT_REQUIRES_USER_DECISION</code>). שני האיים האלה היו נופלים מהלוח.</div>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>למה הריס הדק לא נכשל במבחן הרוחב.</b> הריס, 0.625 מ״מ, צר מהגרעין. אבל הוא לא חומר נפרד: הוא <b>חלק מהלוח השחור הרחב</b>, שבמקרה נראה דרך חריץ בלוח העור. לכן השחיקה של הלוח השחור עוברת דרכו, הליבה מעוגנת, ואין אזהרת "דקורטיבי דק" (<code>thin_decorative_warnings = 0</code>). זה העיקרון הכללי שהדגל <code>SUB_WIDTH_FEATURES</code> מתאר: פרט צר מ־1.2 מ״מ ניתן להדפסה רק אם הוא נחשף דרך חור בלוח קדמי.</div>
+
+<h3>הלוחות בעומקים 0 ו־3</h3>
+<p>הלוח הכחול בעומק 0 הוא פשוט <span class="m">P\cup\mathrm{px}(\text{blue})</span>, עם חור אחד בצורת הפנים. הלוח הלבן בעומק 3 הוא <b>לוח מלא</b>: <span class="m">U_3=\Omega</span>, ואין בו חורים. מכל השטח שלו נראים רק 113 פיקסלים: נקודת האור, שנראית דרך חור בלוח השחור.</p>
+<figure><img class="w100" src="fig/eye_thumbs.png"><figcaption>איור 6.4: ארבעת הלוחות, מלפנים (שמאל) לאחור (ימין). צבע מלא = נראה, פסים = חומר נסתר, אפור בהיר = חור.</figcaption></figure>
+<div class="row"><figure><img src="fig/eye_sheets_a.png" style="width:100%"><figcaption>איור 6.5א: חיתוך סביב העין, עומקים 0 ו־1. בלוח הכחול כל החיתוך הוא חור. בלוח העור יש שני חורים, לעין ולריס.</figcaption></figure></div>
+<div class="row"><figure><img src="fig/eye_sheets_b.png" style="width:100%"><figcaption>איור 6.5ב: עומקים 2 ו־3. בלוח השחור יש חור אחד לנקודת האור. הלוח הלבן מלא.</figcaption></figure></div>
+
+<h2>צעד 4: אימות</h2>
+<figure><img class="w80" src="fig/eye_target_front.png"><figcaption>איור 6.6: היעד (שמאל) מול המבט הקדמי, שחושב מארבע מסכות החומר בעזרת <code>composite_sheet_index</code> (ימין).</figcaption></figure>
+<table class="t">
+<tr><th>לוח (מלפנים)</th><th>צבע</th><th>חומר</th><th>נראה</th><th>נסתר</th><th>חורים</th><th>4-קשיר</th><th>רוחב</th><th>ליבות יתומות</th></tr>
+<tr><td>0</td><td class="l">#60AEE5</td><td>193,053</td><td>123,421</td><td>69,632</td><td>1</td><td>PASS</td><td>PASS</td><td>0</td></tr>
+<tr><td>1</td><td class="l">#FCB77F</td><td>327,234</td><td>134,181</td><td>193,053</td><td>2</td><td>PASS</td><td>PASS</td><td>0</td></tr>
+<tr><td>2</td><td class="l">#16100D</td><td>331,663</td><td>4,429</td><td>327,234</td><td>1</td><td>PASS</td><td>PASS</td><td>0</td></tr>
+<tr><td>3</td><td class="l">#FAF3E4</td><td>331,776</td><td>113</td><td>331,663</td><td>0</td><td>PASS</td><td>PASS</td><td>0</td></tr>
+</table>
+<p><span class="tag obs">OBSERVED</span> <code>validate_stack</code>: PASS, ו־0 פיקסלים שגויים בשחזור. גם החשבון של הנסתר מתיישב: הנסתר בכל לוח שווה בדיוק לחומר של הלוח שלפניו. למשל, הנסתר בלוח השחור, 327,234, הוא בדיוק החומר של לוח העור. זה המבנה המצטבר שמשפט השחזור מתאר: כל לוח מכיל את כל מה שכבר נחשף לפניו.</p>
+
+<h2>צעד 5: הדפסה, תקין גאומטרית אבל עם סיכון</h2>
+<p><span class="tag obs">OBSERVED</span> <code>assess_printability</code>, עם ערכי ברירת המחדל לנחיר של 0.4 מ״מ, מצא ממצא אחד: בלוח העור, <b>החור של הריס</b> צר מ־0.8 מ״מ. הוא נמדד בקוטר חסום של 0.70 מ״מ, בחומרה RISK (<code>opening_may_close</code>). החור נראה מלפנים, ולכן החומרה לא הורדה ל־INFO.</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> זו ההבחנה החשובה של פרק 8. הערימה <b>תקינה מתמטית</b>: כל לוח קשיר, ואין ליבה יתומה. ה־CAD יהיה תקין. אבל החריץ ברוחב 0.6–0.7 מ״מ בלוח העור עלול להיסגר בהדפסה. אם זה יקרה, הריס לא ייראה. המתכנן לא בודק פתחים כלל, ולכן רק הערכת ה־FDM מגלה את הבעיה. האפשרויות של המשתמש: לעבות את הריס בעורך האיור, להגדיל את הלוח, או לקבל את הסיכון.</div>

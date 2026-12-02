@@ -11,7 +11,12 @@ validated, reopened ``cad/stl`` meshes) and writes one Bambu Studio project:
 * one filament slot per sheet color (repeated colors share a slot) carrying that
   color.  No AMS is assumed: only the single-extruder filament map is written,
   never an AMS slot mapping, and every plate uses exactly one filament;
-* Bambu's "assembly" placement of every sheet at its stack height.
+* Bambu's "assembly" placement of every sheet at its stack height;
+* the optional display frame (D-V3-059) when the kit has one: the frame body and the
+  optional top cap, each on its own plate after the sheets, exactly as exported in
+  ``frame/stl`` (already in their support-free print orientation, translated only), in
+  the frame color.  A frame part that does not fit the printer is reported and the frame
+  is left out (the sheets' project is still written; the frame STL/STEP stay in the kit).
 
 Package layout (OBSERVED_IN_FILE in projects saved by Bambu Studio 02.05-02.08):
 ``3D/3dmodel.model`` with production-extension components pointing at
@@ -303,14 +308,65 @@ def _process_for(printer: BambuPrinter, layer_height_mm: float) -> tuple[str, bo
     return dict(printer.process_by_layer_height)[0.20], False
 
 
+FRAME_PLATE_NAMES = {"frame_body": "frame", "frame_top_cap": "frame top cap"}
+
+
+def frame_parts(kit: dict[str, Any]) -> list[dict[str, Any]]:
+    """The kit's display frame parts as 3MF rows (file relative to the kit, frame color); [] without a frame."""
+
+    frame = kit.get("frame")
+    if not frame:
+        return []
+    color = str(frame.get("config", {}).get("color") or "#FFFFFF").upper()
+    return [{"object": row["part"], "file_stl": f"frame/{row['file_stl']}", "color_hex": color}
+            for row in frame["files"]]
+
+
+def _plan_frame(kit: dict[str, Any], kit_dir: Path, printer: BambuPrinter) -> dict[str, Any] | None:
+    """Fit of each frame part on the printer: the parts to add, or why the frame is left out."""
+
+    import trimesh
+
+    parts = frame_parts(kit)
+    if not parts:
+        return None
+    report: dict[str, Any] = {"included": False, "parts": [], "problems": []}
+    if kit["frame"].get("status") != "FRAME_VALID":
+        report["problems"].append("the frame files did not pass their checks ("
+                                  + "; ".join(kit["frame"].get("problems") or []) + ")")
+        return report
+    for part in parts:
+        mesh = trimesh.load_mesh(Path(kit_dir) / part["file_stl"], file_type="stl", process=True)
+        lo, hi = mesh.bounds
+        size = (float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2] - lo[2]))
+        spot = place_on_bed(size[:2], printer)
+        label = FRAME_PLATE_NAMES.get(part["object"], part["object"])
+        if spot is None:
+            turned = place_on_bed((size[1], size[0]), printer) is not None
+            report["problems"].append(
+                f"{label}: {size[0]:.1f} x {size[1]:.1f} mm does not fit the printable area of {printer.preset} "
+                f"({printer.bed_mm[0]:g} x {printer.bed_mm[1]:g} mm, keep-out zones and {KEEP_OUT_CLEARANCE_MM:g} mm "
+                "clearance excluded)" + ("; it fits only turned 90 degrees" if turned else ""))
+        if size[2] > printer.printable_height + 1e-6:
+            report["problems"].append(f"{label}: {size[2]:.1f} mm is taller than {printer.printable_height:g} mm")
+        if abs(float(lo[2])) > 1e-3:
+            report["problems"].append(f"{label}: not on the bed in its STL (lowest z {float(lo[2]):.4f} mm)")
+        report["parts"].append({**part, "label": label, "size_mm": [round(v, 4) for v in size],
+                                "bed_position_mm": list(spot) if spot else None, "_mesh": mesh, "_lo": lo})
+    report["included"] = not report["problems"]
+    return report
+
+
 def plan_project(kit: dict[str, Any], kit_dir: Path, printer: BambuPrinter) -> dict[str, Any]:
-    """Plates, filament slots and placements for a kit, plus every sheet that does not fit."""
+    """Plates, filament slots and placements for a kit, plus every sheet that does not fit.  The
+    display frame's parts (if any) follow the sheets when they fit; ``frame`` says what happened."""
 
     import trimesh
 
     rows = kit["assembly_back_to_front"]
+    frame = _plan_frame(kit, kit_dir, printer)
     colors: list[str] = []
-    for row in rows:
+    for row in rows + (frame["parts"] if frame and frame["included"] else []):
         if row["color_hex"].upper() not in colors:
             colors.append(row["color_hex"].upper())
     plates, problems, turn = [], [], []
@@ -344,9 +400,32 @@ def plan_project(kit: dict[str, Any], kit_dir: Path, printer: BambuPrinter) -> d
             "mesh_min_mm": [round(float(v), 6) for v in lo],
             "bed_position_mm": list(spot) if spot else None,
             "assembly_z0_mm": row["assembly_z0_mm"],
+            "kind": "sheet",
             "_mesh": mesh,
         })
-    return {"colors": colors, "plates": plates, "problems": problems, **({"turn": turn} if turn else {})}
+    for part in frame["parts"] if frame and frame["included"] else []:
+        plates.append({
+            "plate": len(plates) + 1,
+            "plate_name": part["label"],
+            "order_back_to_front": None,
+            "object": part["object"],
+            "file_stl": part["file_stl"],
+            "color_hex": part["color_hex"],
+            "filament_slot": colors.index(part["color_hex"]) + 1,
+            "rim": None,
+            "size_mm": part["size_mm"],
+            "triangles": int(len(part["_mesh"].faces)),
+            "mesh_min_mm": [round(float(v), 6) for v in part["_lo"]],
+            "bed_position_mm": part["bed_position_mm"],
+            "assembly_z0_mm": 0.0,
+            "kind": "frame",
+            "_mesh": part["_mesh"],
+        })
+    out = {"colors": colors, "plates": plates, "problems": problems, **({"turn": turn} if turn else {})}
+    if frame is not None:
+        out["frame"] = {"included": frame["included"], "problems": frame["problems"],
+                        "parts": [p["object"] for p in frame["parts"]] or [p["object"] for p in frame_parts(kit)]}
+    return out
 
 
 # -- writing -------------------------------------------------------------------------------
@@ -401,7 +480,8 @@ def _main_model(kit: dict[str, Any], plan: dict[str, Any], placements: list[tupl
         ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
         f' <metadata name="CreationDate">{today}</metadata>\n'
         f' <metadata name="Description">LayerForge print kit {title}: one plate per layer sheet, plate 1 = back '
-        'sheet. Written by LayerForge in the Bambu Studio project format.</metadata>\n'
+        'sheet' + (', then one plate per display frame part' if any(p.get("kind") == "frame" for p in plan["plates"]) else '')
+        + '. Written by LayerForge in the Bambu Studio project format.</metadata>\n'
         f' <metadata name="ModificationDate">{today}</metadata>\n'
         f' <metadata name="Title">{title}</metadata>\n'
         ' <resources>\n' + "\n".join(objects) + '\n </resources>\n'
@@ -444,10 +524,15 @@ def _model_settings(plan: dict[str, Any], assembly_xy: tuple[float, float]) -> s
         ]
     lines.append("  <assemble>")
     x, y = assembly_xy
+    sheets = [p for p in plan["plates"] if p.get("kind") != "frame"]
+    beside = x + max((p["size_mm"][0] for p in sheets), default=0.0) + 20.0  # frame parts: next to the stack, as printed
     for index, plate in enumerate(plan["plates"]):
         lo = plate["mesh_min_mm"]
+        px = x
+        if plate.get("kind") == "frame":
+            px, beside = beside, beside + plate["size_mm"][0] + 20.0
         lines.append(f'   <assemble_item object_id="{2 * index + 2}" instance_id="0" '
-                     f'transform="{_transform(x - lo[0], y - lo[1], plate["assembly_z0_mm"] - lo[2])}" offset="0 0 0" />')
+                     f'transform="{_transform(px - lo[0], y - lo[1], plate["assembly_z0_mm"] - lo[2])}" offset="0 0 0" />')
     lines += ["  </assemble>", "</config>", ""]
     return "\n".join(lines)
 
@@ -499,10 +584,22 @@ def _write_package(path: Path, members: dict[str, str]) -> None:
             archive.writestr(info, text.encode("utf-8"))
 
 
+def safe_file_stem(name: str | None) -> str:
+    """``name`` as a Windows-safe file name stem ('' when nothing usable is left)."""
+
+    stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", str(name or "")).strip(" .")
+    if stem.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)),
+                                      *(f"LPT{i}" for i in range(1, 10))}:
+        stem = "_" + stem
+    return stem[:120]
+
+
 def write_bambu_project(kit_dir: Path, printer_preset: str = DEFAULT_PRINTER, output: Path | None = None,
-                        profiles: BambuProfiles | None = None, studio: Path | None | bool = None) -> dict[str, Any]:
+                        profiles: BambuProfiles | None = None, studio: Path | None | bool = None,
+                        project_name: str | None = None) -> dict[str, Any]:
     """Write the kit as a Bambu Studio multi-plate project; returns the report (also when nothing
-    is written).  ``studio=False`` skips the Bambu Studio command-line check."""
+    is written).  ``studio=False`` skips the Bambu Studio command-line check.  The file is named
+    ``<project name>_<printer>.3mf`` (sanitized), or after the kit's stack without a project name."""
 
     kit_dir = Path(kit_dir)
     if printer_preset not in BAMBU_PRINTERS:
@@ -538,6 +635,11 @@ def write_bambu_project(kit_dir: Path, printer_preset: str = DEFAULT_PRINTER, ou
         report["notes"].append(f"no {printer.model} system process with {process_values['layer_height_mm']} mm "
                                f"layers; {process} selected, set the layer height in Bambu Studio")
     report["plates"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in plan["plates"]]
+    if "frame" in plan:
+        report["frame"] = plan["frame"]
+        if plan["frame"]["included"]:
+            report["notes"].append("display frame parts on their own plates after the sheets, exactly as exported "
+                                   "(support-free print orientation, translated only)")
     if plan["problems"]:
         report.update(status="NOT_WRITTEN", problems=plan["problems"])
         return report
@@ -588,16 +690,21 @@ def write_bambu_project(kit_dir: Path, printer_preset: str = DEFAULT_PRINTER, ou
         project_settings(profiles, printer, process, plan["colors"], version), indent=4) + "\n"
 
     printer_slug = printer.model.replace("Bambu Lab ", "").replace(" ", "_")
-    output = Path(output) if output else kit_dir / "bambu" / f"{kit['name']}_{printer_slug}.3mf"
+    stem = safe_file_stem(project_name) or safe_file_stem(kit["name"]) or "layerforge"
+    output = Path(output) if output else kit_dir / "bambu" / f"{stem}_{printer_slug}.3mf"
     _write_package(output, members)
     report["plates"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in plan["plates"]]
     report.update(status="WRITTEN", file=output.relative_to(kit_dir).as_posix() if output.is_relative_to(kit_dir)
                   else output.as_posix(), application_marker=BAMBU_APPLICATION_PREFIX + version,
-                  self_check=check_project(output, kit_dir, printer))
+                  self_check=check_project(output, kit_dir, printer, expected=_expected(plan)))
     report["bambu_studio_check"] = (slice_check(output, exe, report["plates"], printer) if exe is not None else
                                     {"status": "NOT_RUN", "reason": "bambu-studio executable not found"})
     report["validation"] = _validation(report)
     return report
+
+
+def _expected(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"object": p["object"], "file_stl": p["file_stl"], "color_hex": p["color_hex"]} for p in plan["plates"]]
 
 
 def _validation(report: dict[str, Any]) -> dict[str, Any]:
@@ -655,23 +762,28 @@ def read_project(path: Path) -> dict[str, Any]:
             "application": next((m.text for m in main.findall("m:metadata", ns) if m.get("name") == "Application"), None)}
 
 
-def check_project(path: Path, kit_dir: Path, printer: BambuPrinter) -> dict[str, Any]:
-    """Reopen the package: every sheet once, on its own plate, unchanged, on the bed, inside the
-    printable area and clear of keep-out zones, with the filament of its color."""
+def check_project(path: Path, kit_dir: Path, printer: BambuPrinter,
+                  expected: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Reopen the package: every sheet (and each included display frame part) once, on its own
+    plate, unchanged, on the bed, inside the printable area and clear of keep-out zones, with the
+    filament of its color.  ``expected`` = the plates in order (``object``, ``file_stl``,
+    ``color_hex``); by default the kit's sheets, then its frame parts."""
 
     import trimesh
     from shapely.geometry import Polygon, box
 
     kit = json.loads((Path(kit_dir) / "print_kit.json").read_text(encoding="utf-8"))
     project = read_project(path)
-    rows = kit["assembly_back_to_front"]
+    rows = expected if expected is not None else (
+        [{"object": Path(r["file_stl"]).stem, "file_stl": r["file_stl"], "color_hex": r["color_hex"]}
+         for r in kit["assembly_back_to_front"]] + frame_parts(kit))
     colors = [c.upper() for c in project["project"]["filament_colour"]]
     problems, sheets = [], []
     if len(project["plates"]) != len(rows):
-        problems.append(f"{len(project['plates'])} plates for {len(rows)} sheets")
+        problems.append(f"{len(project['plates'])} plates for {len(rows)} parts")
     area = Polygon(printer.printable_area)
     for index, (row, plate) in enumerate(zip(rows, project["plates"])):
-        name = Path(row["file_stl"]).stem
+        name = row["object"]
         if len(plate["objects"]) != 1:
             problems.append(f"plate {plate['id']} holds {len(plate['objects'])} objects")
             continue
@@ -681,7 +793,7 @@ def check_project(path: Path, kit_dir: Path, printer: BambuPrinter) -> dict[str,
         identity = obj["rotation"] == [1, 0, 0, 0, 1, 0, 0, 0, 1]
         world_lo = mesh.bounds[0] + obj["translation"]
         world_hi = mesh.bounds[1] + obj["translation"]
-        ox, oy = plate_origin(index, len(rows), printer)
+        ox, oy = plate_origin(index, len(project["plates"]), printer)
         bed_lo, bed_hi = world_lo[:2] - (ox, oy), world_hi[:2] - (ox, oy)
         footprint = box(*bed_lo, *bed_hi)
         same_mesh = (len(mesh.faces) == len(stl.faces) and np.allclose(mesh.bounds, stl.bounds, atol=1e-6)
@@ -804,6 +916,6 @@ def slice_check(path: Path, exe: Path, plates: list[dict[str, Any]], printer: Ba
 
 __all__ = [
     "BAMBU_PRINTERS", "BambuExportError", "BambuPrinter", "BambuProfiles", "DEFAULT_PRINTER", "check_project",
-    "environment", "find_bambu_studio", "find_profiles", "place_on_bed", "plate_columns", "plate_origin",
+    "environment", "find_bambu_studio", "find_profiles", "frame_parts", "place_on_bed", "plate_columns", "plate_origin",
     "printer_choices", "project_settings", "read_project", "slice_check", "write_bambu_project",
 ]

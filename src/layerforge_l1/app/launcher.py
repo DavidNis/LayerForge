@@ -18,6 +18,12 @@ browser on the running one); an occupied port moves to the next free one.
 
 ``--headless`` runs without a window for automated checks of the packaged build:
 it prints ``LAYERFORGE_READY <url>`` and serves until stdin is closed.
+
+``--dev`` is the development mode (``scripts/layerforge_dev.pyw``, no rebuild): the same window, run
+from the source tree, with a "Restart" button that stops the server cleanly (as "Stop LayerForge"
+does), releases the instance lock and starts a fresh process on the same port and projects folder,
+so Python changes are loaded.  The browser is not opened again on a restart (reload the page) unless
+the port changed.  The packaged executable is unchanged without ``--dev``.
 """
 
 from __future__ import annotations
@@ -27,6 +33,7 @@ import ctypes
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -148,8 +155,16 @@ class InstanceLock:
         except (OSError, ValueError, KeyError):
             return None
 
-    def publish(self, url: str) -> None:
-        self.record_path.write_text(json.dumps({"url": url, "pid": os.getpid()}), encoding="utf-8")
+    def publish(self, url: str, dev: bool = False) -> None:
+        self.record_path.write_text(json.dumps({"url": url, "pid": os.getpid(), "dev": dev}), encoding="utf-8")
+
+    def running_is_dev(self) -> bool:
+        """Whether the running app was started in development mode (``--dev``)."""
+
+        try:
+            return bool(json.loads(self.record_path.read_text(encoding="utf-8")).get("dev"))
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def release(self) -> None:
         if self.handle is not None:
@@ -190,6 +205,7 @@ class Runner:
         self.thread: threading.Thread | None = None
         self.url = ""
         self.abandoned: list[str] = []
+        self.restart_requested = False  # development mode: start a fresh process after stopping
 
     def start(self) -> str:
         self.server = bind_server(self.workspace, self.port, self.open_folders)
@@ -244,12 +260,49 @@ def open_folder(path: Path) -> None:
         webbrowser.open(path.as_uri())
 
 
-def run_window(runner: Runner, lock: InstanceLock, log: Path, open_browser: bool) -> int:
+def source_folder() -> Path:
+    """The ``src`` folder this launcher runs from (development mode)."""
+
+    return Path(__file__).resolve().parents[2]
+
+
+def restart_process(runner: Runner) -> None:
+    """Development mode: start a new launcher process from source on the same port and projects folder."""
+
+    port = int(runner.url.rstrip("/").rsplit(":", 1)[1]) if runner.url else runner.port
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in (str(source_folder()), env.get("PYTHONPATH", "")) if p)
+    command = [sys.executable, "-m", "layerforge_l1.app.launcher", "--dev", "--restarted",
+               "--workspace", str(runner.workspace), "--port", str(port)]
+    flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    subprocess.Popen(command, env=env, cwd=str(source_folder().parent), close_fds=True, creationflags=flags,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    print(f"[launcher] restarting from source: {' '.join(command)}", flush=True)
+
+
+def run_window(runner: Runner, lock: InstanceLock, log: Path, open_browser: bool,
+               dev: bool = False, restarted: bool = False) -> int:
     import tkinter as tk
     from tkinter import messagebox, ttk
 
+    if sys.platform == "win32":
+        # The taskbar groups windows by process: without an app id of its own a source run shows the
+        # python(w).exe icon there, whatever the window icon.  Set before the first window exists.
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+                f"LayerForge.{'Development' if dev else 'App'}")
+        except (OSError, AttributeError):
+            pass
     root = tk.Tk()
-    root.title(APP_NAME)
+    root.title(APP_NAME + (" (development)" if dev else ""))
+    static = Path(__file__).resolve().parent / "static"
+    try:  # the LayerForge logo (packaging/make_logo.py): title bar and taskbar, every size from the .ico
+        if sys.platform == "win32":
+            root.iconbitmap(default=str(static / "logo.ico"))
+        else:
+            root.iconphoto(True, tk.PhotoImage(file=str(static / "logo.png")))
+    except tk.TclError:
+        pass
     root.resizable(False, False)
     frame = ttk.Frame(root, padding=16)
     frame.grid()
@@ -260,24 +313,32 @@ def run_window(runner: Runner, lock: InstanceLock, log: Path, open_browser: bool
               foreground="#555").grid(row=2, column=0, columnspan=3, sticky="w")
     ttk.Label(frame, text="Closing this window stops LayerForge.", foreground="#555").grid(
         row=3, column=0, columnspan=3, sticky="w", pady=(0, 10))
+    if dev:
+        ttk.Label(frame, text=f"Development mode: running from {source_folder()}. Restart loads code changes "
+                              "(then reload the page).", wraplength=460, foreground="#555").grid(
+            row=5, column=0, columnspan=4, sticky="w", pady=(10, 0))
     open_button = ttk.Button(frame, text="Open LayerForge", state="disabled", command=lambda: webbrowser.open(runner.url))
     open_button.grid(row=4, column=0, sticky="w")
     ttk.Button(frame, text="Projects folder", command=lambda: open_folder(runner.workspace)).grid(row=4, column=1, padx=8)
     outcome: dict[str, Any] = {}
 
-    def stop_app() -> None:
+    def stop_app(restart: bool = False) -> None:
+        verb = "Restarting" if restart else "Stopping"
         running = runner.busy()
         if running and not messagebox.askyesno(
                 APP_NAME, "LayerForge is still working on:\n  " + "\n  ".join(running)
-                + "\n\nStopping ends it; that step's result is not saved (your project and earlier "
-                  "steps are kept). Stop LayerForge anyway?", icon="warning"):
+                + f"\n\n{verb} ends it; that step's result is not saved (your project and earlier "
+                  f"steps are kept). {'Restart' if restart else 'Stop'} LayerForge anyway?", icon="warning"):
             return
-        status.set("Stopping…")
+        status.set(verb + "…")
         root.update_idletasks()
         runner.cancel_planning()  # planning steps stop through their own cancellation (staging removed)
+        runner.restart_requested = restart and "url" in outcome
         root.destroy()
 
     ttk.Button(frame, text="Stop LayerForge", command=stop_app).grid(row=4, column=2, sticky="e")
+    if dev:
+        ttk.Button(frame, text="Restart", command=lambda: stop_app(restart=True)).grid(row=4, column=3, padx=(8, 0))
     root.protocol("WM_DELETE_WINDOW", stop_app)
 
     def start_in_background() -> None:
@@ -289,10 +350,11 @@ def run_window(runner: Runner, lock: InstanceLock, log: Path, open_browser: bool
 
     def poll() -> None:
         if "url" in outcome:
-            lock.publish(outcome["url"])
+            lock.publish(outcome["url"], dev)
             status.set(f"Running at {outcome['url']}")
             open_button.configure(state="normal")
-            if open_browser:
+            same_port = outcome["url"].rstrip("/").endswith(f":{runner.port}")
+            if open_browser and not (restarted and same_port):  # after a restart the open page just reloads
                 webbrowser.open(outcome["url"])
         elif "error" in outcome:
             outcome["failed"] = True
@@ -382,6 +444,9 @@ def parser() -> argparse.ArgumentParser:
     result.add_argument("--port", type=int, default=8765, help="preferred local port; the next free one is used if taken")
     result.add_argument("--no-browser", action="store_true", help="do not open the browser")
     result.add_argument("--headless", action="store_true", help="no window; serve until stdin closes (automated checks)")
+    result.add_argument("--dev", action="store_true",
+                        help="development mode: run from source; the window offers Restart to load code changes")
+    result.add_argument("--restarted", action="store_true", help=argparse.SUPPRESS)  # set by Restart
     return result
 
 
@@ -410,6 +475,10 @@ def main(argv: list[str] | None = None) -> int:
             elif args.headless:
                 _show_error(f"already running for {workspace} at {url}", True)
                 return EXIT_ALREADY_RUNNING
+            elif url and args.dev and not lock.running_is_dev():
+                raise StartupError(f"The packaged LayerForge is already running for {workspace} at {url}. "
+                                   "Stop it (Stop LayerForge in its window), then start the development "
+                                   "launcher again.")
             elif url:
                 print(f"[launcher] already running at {url}", flush=True)
                 if not args.no_browser:
@@ -421,7 +490,7 @@ def main(argv: list[str] | None = None) -> int:
         runner = Runner(workspace, args.port, open_folders=not args.headless)
         if args.headless:
             return run_headless(runner, lock)
-        return run_window(runner, lock, log, not args.no_browser)
+        return run_window(runner, lock, log, not args.no_browser, dev=args.dev, restarted=args.restarted)
     except BaseException as error:  # noqa: BLE001 - every startup failure is shown, not swallowed
         if isinstance(error, (KeyboardInterrupt, SystemExit)):
             raise
@@ -431,9 +500,18 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         if lock is not None:
             lock.release()
+        if runner is not None and runner.restart_requested:  # after the lock is free: the new process takes it
+            try:
+                restart_process(runner)
+            except OSError as error:
+                _show_error(f"LayerForge could not restart.\n\n{error}\n\nLog: {log}", False)
         print("[launcher] exit", flush=True)
         if runner is not None and runner.abandoned:
             # A job thread is still inside the core (possibly native code); ending the
             # interpreter normally can crash while it holds the output lock.  Everything
             # the app owns is already closed: the server, the lock and the log.
             os._exit(0)
+
+
+if __name__ == "__main__":  # development mode from source: python -m layerforge_l1.app.launcher --dev
+    raise SystemExit(main())

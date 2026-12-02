@@ -1,0 +1,100 @@
+<h1>ארכיטקטורת המערכת</h1>
+
+<h2>הצינור מקצה לקצה</h2>
+<p>המערכת היא צינור (pipeline) של שלבים דטרמיניסטיים. בכל שלב יש מבנה נתונים מוגדר, והשלבים לא "מתקנים" זה את זה בשקט. העיקרון המרכזי מופיע ב־<span class="ltr">core/propose.py</span>: "Nothing is edited to make a plan succeed". כשהמערכת לא מוצאת פתרון היא עוצרת עם ראיות, ולא ממציאה גשרים או משנה צבעים (<span class="ref" data-sym="Nothing is edited to make a plan succeed">src/layerforge_l1/core/propose.py:10</span>).</p>
+<div class="flow">
+<div class="n"><b>קלט:</b> PNG/JPEG בצבעים שטוחים, אולי עם שקיפות. נטען ב־<code>intake.load_image</code> ונשמר hash של הבתים.</div><div class="a">▼</div>
+<div class="n"><b>Intake</b> (<code>core/intake.py</code>): התאמה לרשת ריבועית, פלטה (k-means ב־CIELAB), הצמדה לפלטה, ניקוי, צבע מסגרת, זיהוי פרטים שהשתנו ומדידות. <b>פלט:</b> יעד RGB בפלטה מדויקת.</div><div class="a">▼</div>
+<div class="n dec"><b>תכנון</b> (<code>core/planning.py</code> ← <code>reveal_planner.py</code>): תאים, closure, חיפוש beam, ביטול לוחות, materialize. <b>פלט:</b> <code>SheetStack</code>, כלומר מסכות בוליאניות מאחור לפנים.</div><div class="a">▼</div>
+<div class="n"><b>ולידציה</b> (<code>core/validation.py</code>): קשירות 4, רוחב 1.2 מ״מ, היקף, שחזור המבט הקדמי. <b>פלט:</b> דוח PASS/FAIL.</div><div class="a">▼</div>
+<div class="split"><div class="n"><b>עריכה (L2)</b> <code>core/editing.py</code>, <code>core/review.py</code>: פעולות בוליאניות ויומן שניתן להריץ מחדש.</div><div class="n"><b>עריכת איור (L4)</b> <code>core/artwork.py</code>: צביעה מחדש וקווים על היעד, ואז תכנון מחדש מפורש.</div></div><div class="a">▼</div>
+<div class="n"><b>CAD</b> (<code>core/cad.py</code>): מסכה ← פוליגונים ← CadQuery ← STEP+STL, פתיחה מחדש של הקבצים ורסטריזציה מה־STL.</div><div class="a">▼</div>
+<div class="n out"><b>ערכת הדפסה</b> (<code>core/printkit.py</code>, <code>core/bambu3mf.py</code>): הערכת FDM, תצוגות, מדריך, checksums, ופרויקט Bambu (3MF) כאופציה.</div>
+</div>
+
+<h2>המודולים ותפקידיהם</h2>
+<p>הקוד מחולק לשלוש רמות. <b>מודולי השורש</b> (<span class="ltr">src/layerforge_l1/*.py</span>) הם קוד L-1, ובהם המתכנן המאושר ומודולים ניסיוניים קודמים. <b>הליבה</b> (<span class="ltr">core/</span>) עוטפת אותם בממשק יציב. <b>האפליקציה</b> (<span class="ltr">app/</span>) קוראת רק לליבה. לפי <span class="ltr">ARCHITECTURE.md</span>, רק <span class="ltr">core/planning.py</span> קורא למתכנן.</p>
+<div class="arch">
+<div class="col"><h4>שורש: אלגוריתמים (L-1)</h4>
+<span class="chip reuse">reveal_planner.py  ★ מתכנן פעיל</span>
+<span class="chip reuse">connectivity_repair.py  ★ ולידטורים</span>
+<span class="chip reuse">fullres_flatten.py  ★ פלטה והצמדה</span>
+<span class="chip reuse">geometry.py  ★ אקסטרוזיה</span>
+<span class="chip unused">experimental_global_planner.py (CP-SAT)</span>
+<span class="chip unused">width_aware_planner.py</span>
+<span class="chip unused">layer_optimization.py</span>
+<span class="chip unused">subtractive_poc.py (רק קבועי רשת)</span>
+<span class="chip unused">hidden_width_repair.py (רק validation_poc_config)</span>
+<span class="chip unused">contour_*.py, tiny_region_cleanup.py</span>
+</div>
+<div class="col"><h4>core/: ליבה</h4>
+<span class="chip new">model.py  SheetStack, StackGrid</span>
+<span class="chip new">intake.py, propose.py</span>
+<span class="chip new">planning.py</span>
+<span class="chip new">validation.py</span>
+<span class="chip new">cad.py, preview.py</span>
+<span class="chip new">editing.py, review.py</span>
+<span class="chip new">artwork.py</span>
+<span class="chip new">printkit.py, bambu3mf.py</span>
+<span class="chip new">resize.py, upscale.py</span>
+<span class="chip new">issues.py</span>
+</div>
+<div class="col"><h4>app/: אפליקציה</h4>
+<span class="chip script">server.py  ThreadingHTTPServer</span>
+<span class="chip script">jobs.py  worker יחיד</span>
+<span class="chip script">workspace.py  פרויקטים</span>
+<span class="chip script">launcher.py  חלון, נעילה, פורט</span>
+<span class="chip script">static/  HTML+CSS+JS</span>
+<span class="chip lib">ספריות: numpy, OpenCV, SciPy, Shapely, CadQuery/OCCT, trimesh, Pillow</span>
+</div>
+</div>
+<p class="small">מקרא: ★ = בשימוש בפועל בנתיב הייצור. אפור מנוקד = קוד היסטורי או ניסיוני שנשמר אבל אינו נקרא מהליבה. שני מודולים נקראים רק לשם קבועים: <code>subtractive_poc</code> בשביל <code>PocConfig</code> ו־<code>_outer_and_perimeter</code>, ו־<code>hidden_width_repair</code> בשביל <code>validation_poc_config</code> (<span class="ref" data-sym="from .hidden_width_repair import">src/layerforge_l1/reveal_planner.py:33</span>).</p>
+
+<h2>מבני הנתונים המרכזיים</h2>
+<h3>StackGrid: הרשת המשותפת</h3>
+<p>לכל הלוחות יש רשת ריבועית אחת (<span class="ref" data-sym="class StackGrid">src/layerforge_l1/core/model.py:83</span>). השדות הם <code>outer_pixels</code>, <code>perimeter_pixels</code>, <code>outer_sheet_mm</code> ו־<code>scale</code>. בקנה מידה <span class="m">s</span> הרשת היא <span class="m">576s</span> פיקסלים, מתוכם פס היקפי של <span class="m">32s</span> פיקסלים בכל צד, ובפנים שטח האיור, <span class="m">512s</span> פיקסלים. הקבועים 576/32/512 מגיעים מ־<code>PocConfig</code> (<span class="ref" data-sym="outer_pixels: int = 576">src/layerforge_l1/subtractive_poc.py:32</span>) ומוגדלים פי <span class="m">s</span> ב־<code>validation_poc_config</code>.</p>
+<div class="mb">\text{mm/px}=\frac{L_{\text{outer}}}{576\,s},\qquad L_{\text{art}}=\frac{512}{576}L_{\text{outer}},\qquad L_{\text{outer}}=225\Rightarrow L_{\text{art}}=200\ \text{mm}</div>
+<p>בברירת המחדל של האפליקציה (<code>ProposalConfig</code>: <span class="m">s=2</span>, <span class="ref" data-sym="planning: PlanningConfig = PlanningConfig(scale=2)">src/layerforge_l1/core/propose.py:41</span>) יוצא 0.1953 מ״מ לפיקסל על רשת של 1152 פיקסלים.</p>
+
+<h3>Sheet ו־SheetStack</h3>
+<pre class="code" data-file="src/layerforge_l1/core/model.py" data-lines="156-174"></pre>
+<p>ב־<code>retained</code>, ‏True פירושו חומר ו־False פירושו חור שעובר דרך כל הלוח. <code>visible</code> הוא החלק של הלוח שנראה מלפנים. <code>SheetStack</code> מחזיק את הלוחות <b>מאחור לפנים</b> (<span class="ltr">order_back_to_front</span>), את יעד ה־RGB ואת צבע המסגרת. ממנו מחושבים שני דברים: גובה ההרכבה המצטבר <code>assembly_z_mm</code>, ואינדקס הלוח הקדמי בכל פיקסל.</p>
+<pre class="code" data-file="src/layerforge_l1/core/model.py" data-lines="275-281"></pre>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <code>composite_sheet_index</code> מממש את פונקציית <b>המבט הקדמי</b>. נגדיר <span class="m">\mathrm{shown}(x)=\max\{i : x\in M_i\}</span> באינדקס אחור־לפנים. הלולאה רצה מהלוח הקדמי לאחורי וממלאת כל פיקסל רק אם הוא עוד לא מולא. לכן כל פיקסל נכתב פעם אחת, והמחיר הוא <span class="m">O(S\cdot N^2)</span> פעולות וקטוריות. זו הפונקציה שכל בדיקות השחזור משוות ליעד.</div>
+
+<h3>המניפסט על הדיסק</h3>
+<p>ערימה נשמרת כתיקייה: <code>sheet_stack.json</code>, ולכל לוח מסכות PNG (‏255 = חומר) ולפעמים גם <code>geometry_mm.wkb</code>. ל־hash של כל מסכה מחושב SHA-256 על <b>הביטים המפוענחים</b>, לא על קובץ ה־PNG (<span class="ref" data-sym="def mask_bits_sha256">src/layerforge_l1/core/model.py:72</span>). ככה קידוד PNG שונה אינו משנה את הזהות. <code>load_stack</code> דוחה מניפסט עם גרסת סכמה לא מוכרת, סדר לוחות שונה, hash שגוי או רשת שהמתכנן לא יכול לשחזר. הסכמה התפתחה בשלוש גרסאות: 1.0.0 היא הבסיס, 1.1.0 מוסיפה <code>rim</code> ובלוק <code>review</code>, ו־1.2.0 מוסיפה <code>geometry</code> וקטורית (<span class="ref" data-sym="SUPPORTED_SCHEMA_VERSIONS">src/layerforge_l1/core/model.py:51</span>).</p>
+
+<h2>האפליקציה: שרת, תור עבודות ופרויקטים</h2>
+<p>D-V3-030 מתעד את הבחירה בספרייה הסטנדרטית בלבד (<code>http.server.ThreadingHTTPServer</code>) ובדף HTML/JS בלי שלב build, במקום FastAPI ו־React. הנימוק <span class="tag doc">DOCUMENTED</span>: הזרימה צריכה העלאת קבצים, התקדמות, תמונות וטפסים, והספרייה הסטנדרטית מספקת את כל אלה בלי תלויות נוספות ובלי Node.</p>
+<div class="flow">
+<div class="n">דפדפן ← HTTP ← <code>server.py</code> (127.0.0.1 בלבד, בדיקת same-origin לכל POST)</div><div class="a">▼ submit</div>
+<div class="n"><code>JobRunner</code>: thread עובד <b>יחיד</b>, עבודה אחת בכל פעם (בגלל זיכרון), נעילה לכל פרויקט (409 אם כבר רצה עבודה), אירועי <code>progress</code> מהליבה</div><div class="a">▼</div>
+<div class="n"><code>workspace.py</code> קורא לליבה: propose, review, validate, assess_printability, build_print_kit</div><div class="a">▼</div>
+<div class="n out"><span class="ltr">workspace/&lt;p&gt;/{project.json, source/, proposal/, review/, draft/, artwork/, printability/, kits/, attempts/}</span></div>
+</div>
+<p>הדף שולח שאילתות חוזרות ל־<code>/api/jobs/&lt;id&gt;</code>. המסלולים מתועדים בראש <span class="ref" data-sym="Local HTTP server for the L4 application">src/layerforge_l1/app/server.py:1</span>. הדפדפן אף פעם לא שולח נתיב קובץ. הוא שולח רק פעולות עריכה כ־JSON.</p>
+<h3>מצב הפרויקט ושמירה</h3>
+<ul>
+<li><b>מקור:</b> התמונה שהמשתמש ייבא מועתקת ל־<code>source/</code> ולא משתנה אחר כך.</li>
+<li><b>הצעה:</b> התיקייה <code>proposal/</code> מכילה את <code>proposal.json</code>, את <code>intake/target.png</code>, ולכל מועמד תיקייה <code>candidates/&lt;name&gt;/stack</code>.</li>
+<li><b>סקירה (L2):</b> התיקייה <code>review/base/</code> שומרת את הערימה המקורית. היומן נשמר בבלוק <code>review</code> במניפסט. <code>verify</code> מריץ את כל היומן מחדש מה־base ומוודא שמתקבלת בדיוק אותה גאומטריה, ביט אחר ביט.</li>
+<li><b>איור:</b> התיקייה <code>artwork/</code> מכילה את <code>base.png</code>, את <code>current.png</code> ואת היומן <code>edits.json</code>. בתת־תיקייה <code>session/</code> נשמרות עריכות שעוד לא נשמרו.</li>
+<li><b>ניסיונות קודמים:</b> תכנון מחדש מעביר את ההצעה הקודמת ל־<code>attempts/attempt_NN_*</code>, כך ששום דבר לא נמחק.</li>
+</ul>
+
+<h3>אריזה ל־Windows</h3>
+<p>החבילה נבנית ב־PyInstaller במצב one-folder (D-V3-031). <span class="tag doc">DOCUMENTED</span> מצב one-file נדחה: CadQuery, OCP ו־VTK שוקלים כ־650 MB, ובמצב one-file הם נפרסים לתיקייה זמנית בכל הפעלה. <code>launcher.py</code> מוסיף שלושה דברים: חלון tkinter קטן, נעילה של מופע אחד לכל תיקיית פרויקטים, ובחירת פורט (8765, ואחריו עוד 19, ואז כל פורט פנוי). <code>ortools</code>, שנדרש לניסוי CP-SAT, לא נכלל בחבילה כי האפליקציה אף פעם לא מגיעה אליו.</p>
+
+<h2>מעקב אחרי תמונה אחת בצינור</h2>
+<p><span class="tag obs">OBSERVED</span> הרצתי את <code>propose</code> על <span class="ltr">sailboat_512.png</span> בקנה מידה 1, כמו בבדיקות האפליקציה, על המחשב הזה. אירועי ה־progress שהליבה פלטה:</p>
+<table class="t">
+<tr><th>זמן (s)</th><th>אירוע</th><th>תוכן</th></tr>
+<tr><td>3.0</td><td class="l">L1_INTAKE_DONE</td><td>פלטה של 5 צבעים, פרט אחד שהשתנה</td></tr>
+<tr><td>16.2</td><td class="l">L1_CANDIDATE_DONE beam_area</td><td>VALID, 6 לוחות</td></tr>
+<tr><td>27.9</td><td class="l">L1_CANDIDATE_DONE beam_colors</td><td>VALID, 6 לוחות</td></tr>
+<tr><td>28.6–38.3</td><td class="l">CAD_SHEET_EXPORTED ×6</td><td>לכל לוח: מוצק STEP אחד, STL אטום (watertight), רכיב אחד</td></tr>
+<tr><td>38.6–40.3</td><td class="l">CAD_SHEET_REVALIDATED ×6</td><td>0 פיקסלים שונים בין ה־STL למסכה, כל הבדיקות PASS</td></tr>
+<tr><td>45.2</td><td class="l">L1_PROPOSAL_DONE</td><td>PROPOSAL_READY_FOR_REVIEW, נבחר beam_area</td></tr>
+</table>
+<p>יש כאן תופעה מעניינת: ה־intake מצא 5 צבעים, אבל באיור יש 6. פרק 4 מסביר למה התורן נצבע בחום של הגוף ולמה החריצים הדקים בים נעלמו. פרק 11 עוקב אחרי אותה מפרשית בפירוט, גם דרך הצינור המלא וגם בתכנון ישיר מהפלטה המדויקת.</p>

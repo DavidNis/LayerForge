@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import shutil
 import subprocess
 import threading
@@ -237,7 +238,7 @@ def test_api_workflow_import_review_edit_reload_export(app, tmp_path):
 
         # Print kit.
         built = client2.run(name, "kits", {})["result"]
-        assert built["status"] == {"cad": "CAD_VALID", "fdm_estimate": "RISKS_REPORTED", "physical": "NOT_VERIFIED"}
+        assert built["status"] == {"cad": "CAD_VALID", "step": "IN_KIT", "fdm_estimate": "RISKS_REPORTED", "physical": "NOT_VERIFIED"}
         kit = client2.state(name)["kits"][0]
         assert kit["stale"] is False and kit["cad_problems"] == []
         assert kit["comparisons"]["approved_artwork_vs_reopened_cad_front_view"]["mismatched_px"] == 0
@@ -288,7 +289,7 @@ def test_browser_workflow(app):
     # Status cards appear once a review exists; on Export the current kit's own cards replace them (D-V3-051).
     assert result["physical_after_proposal"] == "", result["physical_after_proposal"]
     assert result["physical_at_end"] == "", result["physical_at_end"]
-    assert "NOT VERIFIED" in result["kit"]["physical"]
+    assert "not verified" in result["kit"]["physical"]
     assert result["review_tools"] == 0  # Review Layers is read-only: no sheet-geometry tools
     assert "no cutout to fill" in result["error_banner"]  # earlier-style geometry edits: still checked by the edit API
     assert result["after_slot"]["validation"].split()[-1] == "Invalid"  # was DRAFT_INVALID (code kept in the tooltip)
@@ -298,38 +299,75 @@ def test_browser_workflow(app):
     assert result["rim_all_default"] is True and result["rim_single_rows"] == 1
     assert result["rim_all_rows"] == result["layer_rows"] > 1
     assert result["history_after_reload"] == 3 and result["rim_after_reload"] is True
-    assert "Risks reported" in result["printability"] and any("RISK" in row for row in result["findings"])
-    assert "Risks reported (estimate)" in result["fdm_card"]
-    assert "Files verified" in result["kit"]["cad"] and "NOT VERIFIED" in result["kit"]["physical"]  # was CAD_VALID
+    # Printability is checked in Review layers -> Issues (decision A): no separate page; the risk is located there.
+    assert result["printability_tab"] is False and "Check printability" in result["printability_before"]
+    assert "Risks reported" in result["printability"] and "risk" in result["issue_summary"]
+    assert result["fdm_card"] == ""  # no status strip on Review without a warning (decision B)
+    assert result["old_printability_link"].endswith("/review")
+    assert "verified" in result["kit"]["cad"] and "not verified" in result["kit"]["physical"]  # was CAD_VALID
     assert result["kit"]["geometry_card"] == ""  # the kit card says it; no second status row on Export
     assert result["kit"]["zip"].endswith("/zip")
     state = result["state_before_delete"]  # the project is deleted at the end of the drive
     assert state["kits"][0]["status"]["physical"] == "NOT_VERIFIED"
-    # Optional Bambu Studio project: off by default; the kit card reports it either way.
-    assert result["bambu_option_default"] is False and result["bambu_printer_enabled"] is True
+    # One printer choice: nothing preselected; a Bambu printer turns its project on by default and sets the bed.
+    assert result["printer_default"] == "" and result["bambu_option_before_printer"] is False
+    p1s = next(p for p in client.ok("GET", "/api/info")["bambu"]["printers"] if p["preset"] == "Bambu Lab P1S 0.4 nozzle")
+    assert result["bed_from_printer"] == [str(int(v)) if float(v).is_integer() else str(v) for v in (*p1s["bed_mm"], p1s["max_z_mm"])]
+    assert result["printer_remembered"] == "Bambu Lab P1S 0.4 nozzle"
+    profiles_found = bool(client.ok("GET", "/api/info")["bambu"]["profiles"])
+    assert result["bambu_option_default"] is profiles_found
+    kit_process = state["kits"][0]["printability"]["process"]
+    assert [kit_process["bed_x_mm"], kit_process["bed_y_mm"], kit_process["max_z_mm"]] == [*p1s["bed_mm"], p1s["max_z_mm"]]
     bambu = state["kits"][0]["bambu"]
     assert bambu is not None and bambu["printer"] == "Bambu Lab P1S 0.4 nozzle"
     if bambu["status"] == "WRITTEN":
-        assert result["kit"]["bambu_href"].endswith(".3mf") and len(bambu["plates"]) == len(state["kits"][0]["assembly"])
+        # the 3MF downloads through its route, named after the current project name (test_project_rename)
+        assert re.search(r"/kits/[^/]+/3mf$", result["kit"]["bambu_href"]) and len(bambu["plates"]) == len(state["kits"][0]["assembly"])
         assert bambu["validation"] != "FAILED", bambu
     else:
         assert "Not written" in result["kit"]["bambu"] and bambu["problems"]
 
-    # Print Kit UX: one filled primary action, collapsed sections, visible warnings.
+    # Export (UX stage 1): one filled primary action, each download once, one row of checks, sections folded.
     ui = result["kit_ui"]
-    assert ui["title"] == "Print Kit Ready"
-    assert len(ui["primary_buttons"]) == 1 and ui["primary_buttons"][0].endswith("Download Print Kit (.zip)")
-    assert "primary" in ui["download_class"]
+    assert ui["title"] == "Print kit ready"
+    # One split download button (main part + format arrow, both primary); the guide is the only other link.
+    written = bambu["status"] == "WRITTEN"
+    assert ui["primary_buttons"] == [("⬇ Download 3MF" if written else "⬇ Download print kit"), "▾"], ui["primary_buttons"]
+    assert "primary" in ui["download_class"] and ui["menu_closed"] is True
+    assert ui["download_links"] == ["kit-download"] and ui["guide_links"] == 1
     assert ui["guide_href"].endswith("PRINT_AND_STACK_GUIDE.md")
-    assert ui["sections"] == ["Files & Exports", "Assembly & Layers", "Validation & Printability", "Technical details"]
-    assert ui["sections_open_initially"] == [False] * 4 and ui["technical_visible_before"] is False
-    assert ui["build_open"] is False  # with a kit, the creation form stays folded
-    assert ui["new_button"] == {"text": "+ New Print Kit", "right": 0, "above": True}  # top right, above the kit
-    assert result["kit_delete_form_opened"] is True  # "+ New Print Kit" opens the existing form
+    assert ui["main"]["format"] == ("3mf" if written else "kit")  # a Bambu kit starts on its 3MF
+    assert [o["format"] for o in ui["options"]] == (["3mf", "cad", "kit"] if written else ["cad", "kit"])
+    labels = {o["format"]: o["text"] for o in ui["options"]}
+    assert labels["cad"].startswith("STL + STEP (.zip)") and labels["kit"].startswith("Complete print kit (.zip)")
+    assert not written or labels["3mf"].startswith("✓ Bambu Studio (.3mf)")
+    assert not any("Open in" in o["text"] for o in ui["options"])  # downloads, nothing launches Bambu Studio
+    assert ui["closed_by_escape"] is True
+    if written:
+        # 3MF-first kit (D-V3-064): the 3MF at once; the layer STEP files only when a STEP download is asked for.
+        assert ui["served"]["3mf"].startswith("200") and ui["prepare"] == ["cad", "kit"]
+        assert ui["before_step"] == {"step": "on_request", "cad": 400, "kit": 400} and ui["step_after_menu"] == "on_request"
+        assert ui["cad_chip_before"] == "✓ STL verified · STEP on request"
+        assert ui["step_job"].startswith("Making the layer STEP files")
+        assert ui["after_step"]["step"] == "ready" and ui["after_step"]["kit"].startswith("200 application/zip")
+        assert ui["after_step"]["cad"].startswith("200") and "_stl_step.zip" in ui["after_step"]["cad"]
+        assert ui["cad_chip_after"] == "✓ STL + STEP verified"
+        assert ui["after_pick"] == {"text": "⬇ Download print kit", "format": "kit", "direct": True}
+    assert ui["pick_remembered"] == "kit"
+    assert ui["sections"] == ["Layers & files", "Assembly views", "Checks & reports"]
+    assert ui["sections_open_initially"] == [False] * 3 and ui["technical_visible_before"] is False
+    # Checks: files, the printability estimate (the 0.6 mm slot stays visible as a risk) and the physical print.
+    assert ("STL verified · STEP on request" if written else "Files verified") in ui["checks"]  # what was verified
+    assert "1 print risk" in ui["checks"] and "Physical print not verified" in ui["checks"]
+    assert "printability" not in ui["warnings"].lower()  # said once, in the checks row
+    assert ui["checks_opened_by_chip"] is True and result["kit"]["findings"] >= 1
+    # With a current kit the build form is folded below the kit; it opens there and folds again after a build.
+    assert ui["build_visible"] is False
+    assert ui["new_section"] == {"summary": "Build a new print kit", "open": False, "below": True}
+    assert result["kit_delete_form_opened"] is True
     assert result["kit_delete"]["form_closed_after_build"] is True
-    assert "printability risk" in ui["warnings"]  # the 0.6 mm slot stays visible as a warning
     assert ui["zip_status"].startswith("200 application/zip") and ui["guide_status"].startswith("# Print and stack guide")
-    assert ui["sections_open_after"] == [True] * 4 and ui["sections_open_after_render"] == [True] * 4
+    assert ui["sections_open_after"] == [True] * 3 and ui["sections_open_after_render"] == [True] * 3
     assert result["kit"]["file_links"] == 2 * len(state["kits"][0]["assembly"])
     mobile = result["kit_mobile"]
     assert mobile["overflow"] <= 0 and mobile["download_width"] == mobile["actions_width"]
@@ -337,6 +375,10 @@ def test_browser_workflow(app):
     # Delete from the UI: confirmation (cancel keeps it), then the folder and record entry are gone.
     deleted = result["kit_delete"]
     assert deleted["earlier_before"] == [deleted["first"]] and deleted["after_cancel"] is True
+    # Earlier kits: one compact row (status, zip, details), the details below it on request.
+    assert deleted["row"]["zip"] is True and deleted["row"]["body"] is False and deleted["row"]["height"] < 80
+    assert deleted["first"] in deleted["row"]["text"] and "Print kit ready" in deleted["row"]["text"]
+    assert deleted["details_opened"] is True
     assert "permanently removes its folder" in deleted["confirm_text"] and "not touched" in deleted["confirm_text"]
     assert f"Deleted {deleted['first']}" in deleted["notice"] and deleted["cards_after"] == [deleted["second"]]
     # (Kit deletion on disk is checked in test_kit_delete_is_confined_persistent_and_reports_failures.)

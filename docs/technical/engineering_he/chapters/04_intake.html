@@ -1,0 +1,83 @@
+<h1>עיבוד תמונה: מהתמונה שהועלתה ליעד בפלטה מדויקת</h1>
+<p>המתכנן מקבל רק <b>יעד מדויק</b>: תמונה ריבועית שכל צבע בה הוא צבע של חוט, בלי אנטי־אליאסינג ובלי מעברי צבע. <code>prepare_target</code> בונה את היעד הזה מתמונה אמיתית (<span class="ref" data-sym="def prepare_target">src/layerforge_l1/core/intake.py:399</span>). בשלב L-1 העיבוד הזה נעשה ידנית. ב־L1 הוא עבר אוטומציה "with the same functions unchanged", כלשון ההערה בראש הקובץ (<span class="ref" data-sym="This automates the preprocessing">src/layerforge_l1/core/intake.py:3</span>).</p>
+<div class="flow">
+<div class="n"><b>1. טעינה</b> <code>load_image</code>: RGB, ומסכת אטימות כשאלפא ≥ 128</div><div class="a">▼</div>
+<div class="n"><b>2. התאמה לרשת</b> <code>fit_into_grid</code>: הצלע הארוכה = <span class="m">512s</span>, יחס הצדדים נשמר, ממורכז</div><div class="a">▼</div>
+<div class="n"><b>3. פלטה</b> <code>extract_palette</code>: bilateral ← פיקסלים פנימיים ← k-means ב־Lab ← מיזוג אשכולות</div><div class="a">▼</div>
+<div class="n"><b>4. הצמדה</b> <code>snap_to_palette</code>: bilateral ← הצבע הקרוב ב־Lab ← רוב 5×5 ← מיזוג שברים</div><div class="a">▼</div>
+<div class="n dec"><b>5. פרטים</b> <code>detect_details</code> + <code>apply_detail_decisions</code>: מה הניקוי מחק או צבע מחדש, ומה המשתמש החליט</div><div class="a">▼</div>
+<div class="n out"><b>6. מסגרת ומדידות</b>: צבע מסגרת שאינו בשימוש, מדדי איכות, דגלים</div>
+</div>
+
+<h2>טעינה, שקיפות והתאמה לרשת</h2>
+<p><code>load_image</code> שומרת SHA-256 של בתי הקובץ, כדי שתמיד יהיה ידוע מאיזה קובץ בדיוק נוצרה הצעה. פיקסל עם אלפא קטן מ־128 נחשב שקוף (<span class="ref" data-sym="opaque = alpha >= IntakeConfig.alpha_threshold">src/layerforge_l1/core/intake.py:80</span>). פיקסלים שקופים לא נכנסים לשטח האיור, והופכים ל"מסגרת" שהיא חומר מלא בכל לוח ואף פעם לא נראית. רק לצורך חישוב הפלטה הם מקבלים את צבע הפיקסל האטום הקרוב, בעזרת EDT (סעיף 3.7). אחרת הצבע השרירותי של הרקע השקוף היה נכנס ל־k-means.</p>
+<p><code>fit_into_grid</code> מקטינה בשיטת <code>INTER_AREA</code> (ממוצע שטח) ומגדילה בשיטת <code>INTER_CUBIC</code> (<span class="ref" data-sym="interpolation = cv2.INTER_AREA if factor < 1 else cv2.INTER_CUBIC">src/layerforge_l1/core/intake.py:102</span>). <span class="tag derived">ANALYSIS</span> בהקטנה, INTER_AREA היא המסנן הנכון מבחינת דגימה: כל פיקסל ביעד הוא ממוצע של השטח שהוא מכסה, כך שאין aliasing. בהגדלה, הסינון הקובי יוצר קצוות חלקים שהשלבים הבאים מצמידים שוב לפלטה. האיור ממורכז בריבוע, והשוליים הם מסגרת.</p>
+
+<h2>חילוץ הפלטה: k-means על פיקסלים פנימיים</h2>
+<pre class="code" data-file="src/layerforge_l1/fullres_flatten.py" data-lines="91-113"></pre>
+<h3>שלב אחר שלב</h3>
+<ol>
+<li><b>החלקה דו־צדדית</b> (bilateral). כל פיקסל מקבל ממוצע של שכניו, במשקלים <span class="m">w=\exp\!\big(-\tfrac{\|p-q\|^2}{2\sigma_s^2}-\tfrac{\|I_p-I_q\|^2}{2\sigma_r^2}\big)</span>, עם <span class="m">\sigma_s=5</span> ו־<span class="m">\sigma_r=24</span> בקוטר 9. שכן בצבע שונה מאוד מקבל משקל אפסי, ולכן המסנן מנקה רעש JPEG ומעברי צבע רדודים <b>בלי להזיז קצוות</b>. המסנן הגאוסי הרגיל, לעומתו, מטשטש קצוות.</li>
+<li><b>מסכת פנים.</b> מחשבים את עוצמת הגרדיאנט של Sobel, <span class="m">|\nabla I|=\sqrt{G_x^2+G_y^2}</span>, ומשאירים פיקסלים שבהם היא קטנה מ־40. אחר כך שוחקים את המסכה ב־5×5. התוצאה היא פיקסלים שרחוקים לפחות 2 פיקסלים מכל קצה. ככה <b>תערובות אנטי־אליאסינג לא נדגמות</b>, ולא הופכות לצבעי פלטה.</li>
+<li><b>דגימה:</b> לכל היותר כ־200,000 פיקסלים בצעדים שווים. זה חוסם את הזמן.</li>
+<li><b>k-means</b> עם <span class="m">k=12</span> (<code>max_colors</code>) ב־Lab.</li>
+<li><b>סינון לפי חלק יחסי:</b> אשכול שחלקו בדגימה קטן מ־<code>min_share</code> נזרק.</li>
+<li><b>מיזוג חמדני:</b> עוברים על האשכולות מהגדול לקטן. אשכול שקרוב פחות מ־14 יחידות Lab לאשכול שכבר נשמר מתמזג איתו, והמרכז החדש הוא ממוצע משוקלל לפי החלקים.</li>
+</ol>
+<div class="box doc"><span class="tag doc">DOCUMENTED</span> <b>למה סף שטח ולא סף אחוזים.</b> ברירת המחדל של <code>extract_palette</code> היא <span class="m">\text{min\_share}=0.1\%</span>. באיור של 200 מ״מ זה 40 מ״מ², ובתמונת הפיתוח הסף הזה זרק את נקודות האור בעיניים. לכן ה־intake מחשב את <code>min_share</code> משטח פיזי של 2 מ״מ² (D-V3-025):</div>
+<div class="mb">\text{min\_share}=\frac{2\ \text{mm}^2}{W_{\text{px}}H_{\text{px}}\cdot h^2}</div>
+<p>בפרצוף הסינתטי (1024×1024 פיקסלים, <span class="m">h=0.1302</span>) יוצא <span class="m">\text{min\_share}=1.125\times10^{-4}</span>.</p>
+
+<h2>הצמדה לפלטה: רוב קולות ומיזוג שברים</h2>
+<pre class="code" data-file="src/layerforge_l1/fullres_flatten.py" data-lines="34-73"></pre>
+<ul>
+<li><b>הצבע הקרוב:</b> לכל פיקסל, <span class="m">\arg\min_j\|lab(x)-lab(p_j)\|^2</span>. הקוד בונה מערך מרחקים בגודל <span class="m">H\times W\times K</span> בבת אחת. <span class="tag derived">ANALYSIS</span> בזיכרון זה <span class="m">4HWK</span> בתים, כלומר 50 MB ל־1024² ו־12 צבעים, ו־200 MB ל־2048².</li>
+<li><b>מסנן רוב</b> בחלון 5×5: לכל צבע <span class="m">i</span> מחשבים ממוצע תיבה (box filter) של המסכה <span class="m">[L=i]</span>, וכל פיקסל מקבל את הצבע עם הממוצע הגבוה ביותר. המחיר הוא <span class="m">O(KHW)</span>, בלי תלות בגודל החלון, כי box filter מחושב בסכומים מצטברים.</li>
+<li><b>מיזוג שברים:</b> כל רכיב־4 של צבע שקטן מ־<code>min_fragment_pixels</code> מקבל את הצבע השכיח בטבעת שסביבו. הסף מוגדר כשטח, <span class="m">40\cdot(200/2048)^2\approx0.38</span> מ״מ², ומומר לפיקסלים לפי הרשת. בפרצוף זה 22 פיקסלים.</li>
+</ul>
+<div class="box gap"><span class="tag gap">LIMITATION</span> <span class="tag derived">ANALYSIS</span> <b>מסנן רוב 5×5 מוחק כל קו ברוחב 1–2 פיקסלים.</b> בחלון של 25 פיקסלים שמרכזו על קו אנכי ברוחב 2, רק 10 פיקסלים הם בצבע הקו. הצבע שמסביב מנצח. מכאן שכל פרט צר מ־3 פיקסלים בתמונה אחרי שינוי הגודל נעלם בהצמדה. בסעיף 4.6 רואים שזה בדיוק מה שקרה לחריצי הגלים במפרשית.</div>
+
+<h2>פרטים שה־intake שינה: זיהוי, תיעוד והחלטת המשתמש</h2>
+<p><span class="tag doc">DOCUMENTED</span> D-V3-035 קבע ש"אין השמטה שקטה". ה־intake חייב לדווח על פרטים שהוא צובע מחדש או מוחק, ולהציג השוואה. <code>detect_details</code> מזהה שני סוגים (<span class="ref" data-sym="def detect_details">src/layerforge_l1/core/intake.py:193</span>):</p>
+<table class="t">
+<tr><th>סוג</th><th>הגדרה מתמטית</th><th>ברירת מחדל</th></tr>
+<tr><td><code>color_not_in_palette</code></td><td>רכיב־8 של <span class="m">\{x: d_{\text{blend}}(\text{smooth}(x))&gt;20\}</span>, ששטחו ≥ 0.05 מ״מ² <b>ושורד שחיקה 3×3</b>, כלומר רוחבו לפחות 2 פיקסלים במקום כלשהו</td><td><code>adjust</code> לצבע הפלטה הקרוב. הוספת צבע פירושה חוט נוסף, ולכן זו החלטה של המשתמש</td></tr>
+<tr><td><code>removed_by_cleanup</code></td><td>רכיב של "הצבע הקרוב אחרי ההחלקה" שלפחות 50% מהפיקסלים שלו השתנו בגלל מסנן הרוב או מיזוג השברים, שעובר את אותו מבחן שחיקה, ושהחציון של מרחקו מהצבע קטן מ־20</td><td><code>preserve</code>: הפרט מוחזר ליעד בצבעו</td></tr>
+</table>
+<p><code>apply_detail_decisions</code> מבצעת לכל פרט אחת משלוש פעולות. <b>preserve</b> מחזיר צבע שנמחק, או מוסיף צבע חדש לפלטה. לצבע חדש היא מוסיפה גם "שפה" ברוחב 2 פיקסלים: פיקסלים בטבעת שקרובים לצבע החדש יותר מלכל צבע אחר, כלומר האנטי־אליאסינג שלו. <b>remove</b> משאיר את הפרט כמו שהניקוי השאיר אותו, או צובע אותו בצבע השכיח סביבו. <b>adjust</b> צובע אותו בצבע שהמשתמש בחר (<span class="ref" data-sym="def apply_detail_decisions">src/layerforge_l1/core/intake.py:268</span>).</p>
+<figure><img class="w100" src="fig/intake_face.png"><figcaption>איור 4.1: הפרצוף הסינתטי מ־<span class="ltr">tests/test_refinement_and_details.py</span>, עם אנטי־אליאסינג ופלטה של עד 4 צבעים. משמאל לימין: המקור, היעד, ומפת הפרטים שה־intake שינה (המסגרות הירוקות והסגולות נוצרו בקוד, ב־<code>detail_images</code>).</figcaption></figure>
+<p><span class="tag obs">OBSERVED</span> בהרצה (רשת 150 מ״מ, <span class="m">s=2</span>, 1024 פיקסלים, 0.1302 מ״מ לפיקסל) התקבלה פלטה של 4 צבעים: #60AEE5, #FAF3E4, #FBB77F, #1B120D. התגלו 3 פרטים:</p>
+<table class="t">
+<tr><th>פרט</th><th>סוג</th><th>שטח</th><th>רוחב</th><th>מקור ← ניקוי ← תוצאה</th><th>פעולה</th></tr>
+<tr><td class="l">removed_0352_0432</td><td>removed_by_cleanup</td><td>0.271 מ״מ²</td><td>0.521 מ״מ</td><td class="l">#FAF3E4 → #1B120D → #FAF3E4</td><td>preserve (ברירת מחדל)</td></tr>
+<tr><td class="l">removed_0352_0616</td><td>removed_by_cleanup</td><td>0.271 מ״מ²</td><td>0.521 מ״מ</td><td class="l">#FAF3E4 → #1B120D → #FAF3E4</td><td>preserve (ברירת מחדל)</td></tr>
+<tr><td class="l">color_0544_0442</td><td>color_not_in_palette</td><td>63.087 מ״מ²</td><td>4.427 מ״מ</td><td class="l">#A62A27 → #1B120D → #1B120D</td><td>adjust לצבע הקרוב</td></tr>
+</table>
+<p>שתי נקודות האור (4×4 פיקסלים, מתחת לסף מיזוג השברים) נשמרו כברירת מחדל. השפתיים האדומות קיבלו את הצבע הכהה, כי בפלטה של 4 צבעים אין אדום. הדגל <code>INTAKE_DETAILS_CHANGED</code> מציג את שתי ההכרעות האלה למשתמש, ובאפליקציה אפשר לבחור preserve כדי להוסיף אדום כצבע חמישי.</p>
+
+<h2>צבע המסגרת, מדידות ודגלים</h2>
+<p>צבע המסגרת נבחר מתוך שישה צבעים רוויים. נבחר הצבע שהמרחק המינימלי שלו ב־Lab מכל צבעי הפלטה הוא הגדול ביותר, כלומר בעיית max–min (<span class="ref" data-sym="def choose_frame_color">src/layerforge_l1/core/intake.py:90</span>). בפרצוף נבחר #0000FF, ובמפרשית לא נוצרה מסגרת כי האיור ממלא את כל הריבוע. המתכנן מתייחס לתאים בצבע המסגרת כ"מכוסים מראש", כלומר חומר מלא בכל לוח (פרק 5).</p>
+<p>ה־intake <b>רק מודד</b>. המדידות הופכות לדגלים ב־<code>intake_flags</code> (<span class="ref" data-sym="def intake_flags">src/layerforge_l1/core/propose.py:57</span>), והקוד לא משנה בעקבותיהן כלום:</p>
+<table class="t">
+<tr><th>דגל</th><th>תנאי</th><th>חומרה</th></tr>
+<tr><td class="l">NOT_FLAT_COLOR</td><td>יותר מ־5% מפיקסלי הפנים רחוקים יותר מ־20 מכל צבע</td><td>WARN</td></tr>
+<tr><td class="l">UNMATCHED_COLOR_REGIONS</td><td>רכיב־8 של פיקסלים רחוקים מכל מקטע ערבוב, ששטחו ≥ 2 מ״מ²</td><td>WARN</td></tr>
+<tr><td class="l">NEAR_DUPLICATE_COLORS</td><td>שני צבעים בפלטה שהמרחק ביניהם קטן מ־20</td><td>WARN</td></tr>
+<tr><td class="l">SNAP_CHANGED_PIXELS</td><td>יותר מ־2% מהפיקסלים שונים מ"הצבע הקרוב" אחרי הניקוי</td><td>WARN</td></tr>
+<tr><td class="l">SUB_WIDTH_FEATURES</td><td>שטח שפתיחה בדיסק ברוחב 1.2 מ״מ מוחקת (<code>_thin_feature_pixels</code>)</td><td>INFO</td></tr>
+<tr><td class="l">SMALL_COLOR</td><td>צבע ששטחו הכולל קטן מ־25 מ״מ²</td><td>INFO</td></tr>
+</table>
+
+<h2>מה ה־intake עשה למפרשית</h2>
+<figure><img class="w80" src="fig/sail_source_target.png"><figcaption>איור 4.2: <span class="ltr">sailboat_512.png</span> (שישה צבעים מדויקים) והיעד שה־intake יצר ממנו בקנה מידה 1.</figcaption></figure>
+<p><span class="tag obs">OBSERVED</span> השוויתי את המקור ליעד פיקסל מול פיקסל:</p>
+<ul>
+<li><b>התורן</b> (3 px, ‏1.17 מ״מ, צבע #3C281E): בפלטה נשארו <b>5 צבעים</b> במקום 6. התורן כולו קצה, ואחרי שחיקת הפנים ב־5×5 לא נשאר ממנו אף פיקסל שנדגם ל־k-means. ה־intake זיהה אותו כ־<code>color_not_in_palette</code> (שטח 96.13 מ״מ²) ו<b>צבע אותו בחום של הגוף</b>, #774627, כברירת מחדל. הדגל <code>INTAKE_DETAILS_CHANGED</code> דיווח על כך.</li>
+<li><b>חריצי הגלים</b> (שורות 420–421 ו־455, בצבע השמיים): 482 פיקסלים של שמיים הפכו לים, כלומר שני החריצים <b>נעלמו</b>. הם לא דווחו כפרט, כי פרט חייב לשרוד שחיקה 3×3, ו־1–2 פיקסלים לא שורדים.</li>
+</ul>
+<div class="box gap"><span class="tag gap">LIMITATION</span> <span class="tag derived">ANALYSIS</span> זו מגבלה אמיתית ועקבית: <b>פרטים ברוחב 1–2 פיקסלים נמחקים בלי דיווח פרטני.</b> המנגנון: מסנן הרוב מוחק אותם, ומבחן הקוהרנטיות של <code>detect_details</code> פוסל אותם כ"אנטי־אליאסינג". המבחן נועד בדיוק לסנן אנטי־אליאסינג, אבל הוא לא מבחין בין שפה ברוחב פיקסל אחד לבין קו מכוון ברוחב פיקסל אחד. <span class="tag doc">DOCUMENTED</span> רשומה דומה קיימת: "the faint darker outline of the bow knot merged into teal" (D-V3-026, הדוב). <span class="tag derived">ANALYSIS</span> בבדיקות L3, המפרשית מתוכננת <b>ישירות</b> בעזרת <code>plan_stack</code> בלי intake, ושם החריצים נשמרים. פרק 11 מראה את שני הנתיבים.</div>
+
+<h2>יעד ערוך ורשת חדשה</h2>
+<p><code>use_edited_target</code> מחליפה את היעד ביעד שהמשתמש ערך בעורך האיור. היא מוודאת שהצורה זהה, שהמסגרת זהה בדיוק, ושצבע המסגרת לא מופיע בתוך האיור. אחר כך היא מודדת מחדש את הפלטה, השטחים והרכיבים (<span class="ref" data-sym="def use_edited_target">src/layerforge_l1/core/intake.py:346</span>). שינוי גודל פיזי שומר את הרשת בפיקסלים ומשנה רק את המ״מ לפיקסל. לכן כל סף שמוגדר במ״מ ב־intake מקבל ערך אחר בפיקסלים, ופרטים יכולים להופיע או להיעלם (D-V3-037).</p>
+<h3>סיבוכיות ה־intake</h3>
+<p><span class="tag derived">ANALYSIS</span> נסמן <span class="m">n=HW</span> ו־<span class="m">K</span> מספר צבעים. ההחלקה הדו־צדדית עולה <span class="m">O(n\,d^2)</span> עם <span class="m">d=9</span>. k-means עולה <span class="m">O(I\cdot m\cdot k\cdot 4)</span> עם <span class="m">m\le 2\cdot10^5</span> ו־<span class="m">I\le50</span>. ההצמדה ומסנן הרוב עולים <span class="m">O(nK)</span>. מקטע הערבוב עולה <span class="m">O(nK^2)</span>, כי יש <span class="m">\binom K2</span> זוגות. <span class="tag obs">OBSERVED</span> במפרשית (512²) כל ה־intake לקח 3.6 שניות, ובפרצוף (1024²) כ־8 שניות.</p>

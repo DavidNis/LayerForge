@@ -6,6 +6,7 @@ and return a job id at once; the page polls ``/api/jobs/<id>`` for progress.
 
     GET  /api/info                              version, edit ops, presets, physical status
     GET  /api/projects                          project list
+    GET  /api/sheet-geometry?outer_mm=&scale=&height_mm=  sheet, artwork and perimeter band the planner would use
     POST /api/projects?filename=&scale=&...     body = image bytes -> project + L1 proposal job
     GET  /api/projects/<p>                      project state (+ active or latest job)
     GET  /api/projects/<p>/issues               issue inspector: located diagnostics and the images to show them on
@@ -27,11 +28,18 @@ and return a job id at once; the page polls ``/api/jobs/<id>`` for progress.
     POST /api/projects/<p>/undo                 {} or {"keep": n} -> undo last / revert to n edits
     POST /api/projects/<p>/verify               replay the edit log from the base
     POST /api/projects/<p>/printability         {"process"} -> L3 estimate of the current draft
-    POST /api/projects/<p>/kits                 {"process", "bambu_printer"?} -> L3 print kit
+    POST /api/projects/<p>/kits                 {"process", "bambu_printer"?, "frame"?} -> L3 print kit
+    POST /api/projects/<p>/frame                {"frame", "process"?} -> display frame plan (dimensions, checks)
+    POST /api/projects/<p>/frame/preview        {"frame", "process"?} -> job: frame CAD + sheets for the 3D view
+    POST /api/projects/<p>/reimport/check       {"settings", "image_sha256"}: what applying the Import form changes / loses
+    POST /api/projects/<p>/reimport?<settings>&filename=&plan=&confirm=   (raw image or empty body) job: re-import
+    POST /api/projects/<p>/display-name        {"display_name": ...}: the name shown (the id, folder and kits stay)
     POST /api/projects/<p>/kits/<k>/verify      check the kit's checksums
+    POST /api/projects/<p>/kits/<k>/step        job: make (or reuse) the layer STEP files of a 3MF-first kit
     POST /api/projects/<p>/kits/<k>/delete      delete the kit's folder and record entry (not while a job runs)
     POST /api/projects/<p>/kits/<k>/open        show the kit folder in the file manager (desktop app only)
-    GET  /api/projects/<p>/kits/<k>/zip         download the kit
+    GET  /api/projects/<p>/kits/<k>/zip         download the kit (?content=cad: only its STL + STEP files)
+    GET  /api/projects/<p>/kits/<k>/3mf         the kit's Bambu Studio project, named after the current project name
     GET  /api/jobs/<id>                         job status, progress events, result or error
     POST /api/jobs/<id>/cancel                  stop a planning job (cooperative; reported "cancelled" after clean-up)
     GET  /files/<p>/<path>                      a file inside a project (previews, kit files)
@@ -61,7 +69,7 @@ from ..core.model import read_bytes
 from .jobs import JobConflict, JobRunner, describe_error
 from .lifecycle import Lifecycle
 from .workspace import (MAX_UPLOAD_BYTES, PHYSICAL_STATUS, SCALES, AppError, Workspace, check_detail_decisions,
-                        process_presets)
+                        process_presets, sheet_geometry)
 
 STATIC = Path(__file__).resolve().parent / "static"
 MAX_JSON_BYTES = 1024 * 1024
@@ -93,11 +101,21 @@ class App:
     # Planning jobs: their output goes to a staging folder until they finish, so they can be stopped safely
     # (``core/cancel.py``).  Other jobs (review start, widening, kits, accept/restore ...) run to the end.
     CANCELLABLE = frozenset({"propose", "artwork_replan", "resize_retry", "upscale_retry", "resize_search",
-                             "start_review"})
+                             "start_review", "reimport"})
 
     def submit(self, kind: str, project: str, work: Callable[[Callable[..., None]], Any]) -> dict[str, Any]:
         self.workspace.path(project)  # unknown project -> AppError before queueing
         return self.jobs.submit(kind, project, work, cancellable=kind in self.CANCELLABLE).to_json()
+
+
+def attachment(filename: str) -> str:
+    """Content-Disposition for a download: an ASCII ``filename`` (other characters as "_") and the exact UTF-8
+    name in ``filename*`` (RFC 6266 / 5987; browsers use it), so display names in any language work."""
+
+    from urllib.parse import quote
+
+    ascii_name = "".join(c if 32 <= ord(c) < 127 and c not in '"\\' else "_" for c in filename)
+    return f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{quote(filename, safe="")}'
 
 
 def _state_settled(ws: Workspace, name: str) -> dict[str, Any]:
@@ -240,6 +258,9 @@ class Handler(BaseHTTPRequestHandler):
                         "can_open_folders": self.app.open_folders})
         elif parts == ["api", "projects"]:
             self._json({"projects": ws.projects()})
+        elif parts == ["api", "sheet-geometry"]:
+            first = lambda key: (query.get(key) or [None])[0]
+            self._json(sheet_geometry(first("outer_mm"), first("scale") or 1, first("height_mm")))
         elif len(parts) == 3 and parts[:2] == ["api", "projects"]:
             state = _state_settled(ws, parts[2])
             job = self.app.jobs.active(parts[2]) or self.app.jobs.latest(parts[2])
@@ -250,10 +271,14 @@ class Handler(BaseHTTPRequestHandler):
             if active is not None:  # a running job may be replacing the stack or the estimate
                 raise JobConflict(f"'{active.kind}' is still {active.status} for this project; inspect when it has finished")
             self._json(ws.issues(parts[2]))
+        elif len(parts) == 6 and parts[:2] == ["api", "projects"] and parts[3] == "kits" and parts[5] == "3mf":
+            path, filename = ws.kit_3mf(parts[2], parts[4])
+            self._send(200, path.read_bytes(), "model/3mf", {"Content-Disposition": attachment(filename)})
         elif len(parts) == 6 and parts[:2] == ["api", "projects"] and parts[3] == "kits" and parts[5] == "zip":
-            data = ws.kit_zip(parts[2], parts[4])
+            content = (query.get("content") or ["all"])[0]
+            data = ws.kit_zip(parts[2], parts[4], content)
             self._send(200, data, "application/zip",
-                       {"Content-Disposition": f'attachment; filename="{parts[2]}_{parts[4]}.zip"'})
+                       {"Content-Disposition": attachment(ws.kit_zip_filename(parts[2], parts[4], content))})
         elif len(parts) == 3 and parts[:2] == ["api", "jobs"]:
             job = self.app.jobs.get(parts[2])
             if job is None:
@@ -287,7 +312,21 @@ class Handler(BaseHTTPRequestHandler):
             self._error(404, f"no such action: {self.path}")
             return
         name, action = parts[2], parts[3]
+        if action == "reimport" and len(parts) == 4:  # the Import form of an existing project: raw image (or none)
+            # Empty values count here (an empty height makes the sheet square again).
+            settings = {k: v[0] for k, v in parse_qs(urlparse(self.path).query, keep_blank_values=True).items()}
+            filename = settings.pop("filename", "")
+            plan = settings.pop("plan", "1") not in ("0", "false")  # 0: prepare the artwork, plan later
+            confirm = settings.pop("confirm", "0") in ("1", "true")
+            data = self._body(MAX_UPLOAD_BYTES)
+            ws.reimport_preflight(name, filename, data, settings, confirm)  # refused now, not in the job
+            job = app.submit("reimport", name, partial(ws.reimport, name, filename, data, settings, plan, confirm))
+            self._json({"job": job}, 202)
+            return
         body = self._json_body()
+        if action == "reimport" and len(parts) == 5 and parts[4] == "check":
+            self._json(ws.reimport_check(name, body.get("settings") or {}, body.get("image_sha256")))
+            return
         if action == "delete" and len(parts) == 4:
             active = app.jobs.active(name)
             if active is not None:  # a running job writes into the folder
@@ -401,7 +440,22 @@ class Handler(BaseHTTPRequestHandler):
             job = app.submit("printability", name, partial(ws.printability, name, body.get("process")))
         elif action == "kits" and len(parts) == 4:
             ws.check_artwork_matches_stack(name)  # refused now, not in the job
-            job = app.submit("kit", name, partial(ws.build_kit, name, body.get("process"), bambu_printer=body.get("bambu_printer")))
+            job = app.submit("kit", name, partial(ws.build_kit, name, body.get("process"), bambu_printer=body.get("bambu_printer"),
+                                                  frame_values=body.get("frame")))
+        elif action == "frame" and len(parts) == 4:
+            active = app.jobs.active(name)
+            if active is not None:  # a running job may be replacing the reviewed stack
+                raise JobConflict(f"'{active.kind}' is still {active.status} for this project; try again when it has finished")
+            self._json(ws.frame_plan(name, body.get("frame"), body.get("process")))
+            return
+        elif action == "frame" and len(parts) == 5 and parts[4] == "preview":
+            job = app.submit("frame_preview", name, partial(ws.frame_preview, name, body.get("frame"), body.get("process")))
+        elif action == "display-name" and len(parts) == 4:
+            self._json(ws.set_display_name(name, body.get("display_name")))
+            return
+        elif action == "kits" and len(parts) == 6 and parts[5] == "step":
+            ws.kit_folder(name, parts[4])  # unknown kit -> refused now, not in the job
+            job = app.submit("kit_step", name, partial(ws.kit_step, name, parts[4]))
         elif action == "kits" and len(parts) == 6 and parts[5] == "verify":
             self._json(ws.verify_kit(name, parts[4]))
             return

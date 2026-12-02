@@ -131,7 +131,7 @@ def test_process_parameters_change_the_verdict(sail_dir) -> None:
 # -- the kit ---------------------------------------------------------------------------------
 def test_kit_contents_status_levels_and_comparisons(sail_kit, sail_dir) -> None:
     out, kit = sail_kit
-    assert kit["status"] == {"cad": "CAD_VALID", "fdm_estimate": "UNSUPPORTED_FEATURES", "physical": "NOT_VERIFIED"}
+    assert kit["status"] == {"cad": "CAD_VALID", "step": "IN_KIT", "fdm_estimate": "UNSUPPORTED_FEATURES", "physical": "NOT_VERIFIED"}
     assert kit["cad_problems"] == []
     stack = core.load_stack(sail_dir)
     names = stack.export_names()
@@ -209,7 +209,7 @@ def test_edited_sailboat_with_rim_resolves_findings_by_explicit_edits(sail_dir, 
                                       str(ROOT / "fixtures" / "print_processes" / "generic_fdm_0.4mm.json")])
     assert cli.main() == 0
     kit = json.loads((tmp_path / "kit" / "print_kit.json").read_text(encoding="utf-8"))
-    assert kit["status"] == {"cad": "CAD_VALID", "fdm_estimate": "NO_RISKS_FOUND", "physical": "NOT_VERIFIED"}
+    assert kit["status"] == {"cad": "CAD_VALID", "step": "IN_KIT", "fdm_estimate": "NO_RISKS_FOUND", "physical": "NOT_VERIFIED"}
     assert kit["review"] == {"edits": 4, "status": "REVIEWED_VALID"}
     assert kit["comparisons"]["approved_artwork_vs_reviewed_stack"]["deviation_from_source_artwork_px"] > 0
     rows = kit["assembly_back_to_front"]

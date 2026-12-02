@@ -13,7 +13,7 @@
 - V1 takes flat-color illustrated artwork and produces real printable sheets ordered by depth, not semantic object parts.
 - V1 one filament color per physical sheet; same color can appear on multiple depth layers.
 - Sheet geometry includes cutouts, optional raised rims/webs, deliberate island policy, and common XY alignment.
-- Housing, slotted frame, glue graph, peg, mount and stand are outside current work.
+- Housing, slotted frame, glue graph, peg, mount and stand are outside current work, except the optional slide-in display frame the user requested on 2026-11-22 (D-V3-059; never required for a kit).
 - L-1 can use a manually reviewed layer plan; automatic interpretation of new images is a later, separately gated milestone L1.
 
 ## Session log
@@ -1367,3 +1367,209 @@ follow the light-blue body). Not user approved; no CAD exported.
   (`POST /api/projects/<p>/settings/thresholds`), UI (import fields, "Physical limits" panel, stale banner).
   Tests: new tests/test_physical_thresholds.py; targeted existing suites only (see the session report); the full
   suite and the 44 tests listed above are NOT EXECUTED.
+- 2026-11-20 - Bambu .3mf named after the project (`<project>_<printer>.3mf`, sanitized; CLI kits keep the
+  stack name); development launcher (`--dev`, `scripts/layerforge_dev.pyw`, `scripts/install_dev_shortcut.ps1`):
+  the normal window run from source with a Restart button.  Packaged exe unchanged without `--dev`.  Exe/zip
+  rebuilt once.  NOT TESTED (no tests run, by request); not committed.
+- 2026-11-21 - Artwork editor: Move tool (`move_region` artwork edit). Click one 4-connected region (same
+  selection as Select, optional limit box), drag it (live preview drawn in the browser, no request while dragging),
+  release applies it as one unsaved session edit (undo/redo/save/replay like every artwork edit). The place it
+  leaves takes the one color around it; with several colors around it (or the frame) the user must choose. The
+  moved region must stay inside the artwork and off the frame. Verified in dev mode only (headless browser on a
+  temporary dev instance: sailboat fixture + an original synthetic eye image); no test suite run; not committed.
+- 2026-11-21 - Move selection latency: Move selection no longer re-labels the whole artwork, renders/encodes a
+  highlight PNG or makes the browser load one per click. `RegionIndex` (core/artwork.py) labels every region once,
+  cached per artwork pixel hash (edits/undo/redo/save change the hash); the outline is drawn on the overlay from
+  the region's exact runs. Measured on copies of 3 real 1024 px projects (chupa, raichu, vaporion), click ->
+  outline in headless Chrome: before 590-800 ms; after 14-53 ms repeated (one 101 ms), 147-218 ms on the first click
+  per artwork version. Index selection == select_region on 319 real selections (0 mismatches). New
+  tests/test_artwork_move.py; targeted artwork suites only; full suite not run; not committed.
+- 2026-11-22 - Optional display frame (D-V3-059, user request with a reference image): new `core/display_frame.py`
+  (settings, sizing from the layers, analytic checks, CadQuery solids, STEP/STL export with read-back, collision
+  volumes in place / along the insertion path / with the cap, section images); `build_print_kit(frame=...)` writes
+  `frame/` in the kit; workspace + server (`POST /api/projects/<p>/frame`, `.../frame/preview` job,
+  `kits {"frame"}`); UI: "Add a display frame" in the Print kit form, live size, WebGL 3D assembly view (cut-away,
+  slide the layers out) for the preview and in the kit.  Tests: new tests/test_display_frame.py (18, incl. the HTTP
+  flow and tests/e2e/drive_frame.mjs in headless Chrome); regression: tests/test_l3_print_kit.py and three
+  test_l4_app tests (API workflow, browser workflow, kit delete).  Full suite not run; exe not rebuilt; not
+  committed.  Physical fit NOT_VERIFIED.
+- 2026-11-22 - Display frame size audit (D-V3-059 correction, user: no project size is universal).  Sizing already
+  came from each project's own grid; fixed: automatic bezels (default) sized from the window and the sheet's
+  perimeter band, which scales with the sheet (fixed 22 / 32 mm left no side wall on large sheets); section-image
+  detail panels follow the geometry; each placed sheet STL is checked inside its slot (`sheet_containment`); wall
+  checks tolerate float rounding at the limit.  Unchanged on a 225 mm sheet (22 / 32 mm, 244 x 254 mm).  Tests
+  derive sizes from the stack: tests/test_display_frame.py 30 passed (incl. 9 real grids 120-400 mm square and
+  rectangular, a 200 mm project resized to 200 x 150 mm through the app, the browser flow); tests/test_l3_print_kit.py
+  passed.  Full suite not run; exe not rebuilt; not committed.  Physical fit NOT_VERIFIED.
+- 2026-11-22 - Perimeter band texts from the project's geometry (user request after the frame audit): the import
+  note ("the artwork fills the sheet minus a ... mm border") and the Layer settings rim tooltip no longer say
+  12.5 mm (true only for a 225 mm sheet).  The server reports `StackGrid` geometry (`sheet_geometry_view`, no new
+  arithmetic): `GET /api/sheet-geometry` for the size and scale typed on the import form, `state.geometry` for the
+  project's current sheet, `draft.geometry` from the reviewed stack's own grid.  Import note updates as the size or
+  scale is typed (generic sentence while measuring or for an unusable size); the import form keeps typed size and
+  scale across re-renders.  Rim tooltip shows the reviewed band, the rim width limit (was max="12.5") and this
+  layer's rim; the limit and the default width round down, because rounding up (6.67 on a 120 mm sheet, band
+  6.6667) offered a width the server refuses.  Frame generator and planner unchanged.  Tests: new
+  tests/test_band_texts.py (10: endpoint vs `StackGrid` on 6 sizes, refusals, 120 and 200 mm projects with rims at
+  and over the limit, browser texts via tests/e2e/drive_band.mjs).  Regression: test_l4_app info / API workflow /
+  browser workflow and test_artwork_recolor browser PASS; 2 FAIL outside this change (not re-run on a clean
+  baseline): test_l4_app::test_browser_rectangular_review_inspector_fill_and_reload (server refuses to plan the edited
+  artwork at 150 mm: minimum cutout 0.8 mm below what the grid can test, D-V3-058 thresholds) and
+  test_workflow_ui::test_workflow_with_one_artwork_editor_place (expects the Issues inspector as a <details>; at that
+  step it renders as a <section>, also at HEAD).  Not committed; exe not rebuilt.
+- 2026-11-22 - Display frame panel simplified (user request, UI only): the default view is "Add a display frame",
+  "Add a name" (off; the name field appears only when on, the typed name returns when switched back on), the fit
+  summary with any failures/warnings, and "Preview frame in 3D".  Every technical setting (sizes, bezels, radius,
+  depth, clearances, layer gap, construction, cap and its settings, text style/lines/size/depth, frame color) is in
+  a folded "Advanced settings" whose summary says "automatic" or "N changed".  Cap settings show only with the cap,
+  text settings only with a name.  Same settings payload, endpoints, geometry and checks.  Tests:
+  tests/test_display_frame.py 30 PASS (browser test now also checks the default view, the override count and a
+  failure shown with Advanced folded).  Not committed; exe not rebuilt.
+- 2026-11-22 - Display frame in the Bambu Studio project (D-V3-059 addition): with "Add a display frame" and the
+  Bambu option, the .3mf has the sheet plates unchanged, then "frame" and "frame top cap" plates (exported STL,
+  print orientation, translated only, frame color slot), checked by the same reopen check and Bambu Studio CLI
+  slice.  A frame that does not fit the printer is reported (kit Files section, guide, `not_included`) and left
+  out; the sheets' project is still written.  The 225 mm default frame does not fit 256 mm Bambu beds (keep-out
+  corner); 180-200 mm sheets do.  Tests: new tests/test_bambu3mf_frame.py (5, incl. a real Bambu Studio slice of
+  the framed project) + tests/test_bambu3mf.py (12): 17 PASS.  Regression: tests/test_display_frame.py (30) and
+  test_l4_app::test_browser_workflow: 31 PASS.  The "frame not in the .3mf" line in the kit's Files section has no
+  browser test.  Not committed; exe not rebuilt.
+- 2026-11-22 - UX stage 1, Export / Print kit screen (D-V3-060, user-approved audit): one download per file (zip,
+  .3mf, guide), one checks row instead of three cards and repeated warnings, one Layers & files table (with the frame
+  files), Assembly views, Display frame, Checks & reports; build form on top only while a kit is needed, else folded
+  below; one Printer choice (Bambu printer = 3MF on by default and the bed for estimate, frame and 3MF); earlier kits
+  as compact rows.  UI only (app.js, app.css); exports and files unchanged.  Tests updated: tests/e2e/drive_app.mjs,
+  tests/test_l4_app.py (browser workflow), tests/e2e/drive_frame.mjs + tests/test_display_frame.py.  Regression:
+  test_display_frame.py (30) + test_l4_app browser workflow + kit delete: 32 PASS.  Not committed;
+  exe not rebuilt.  Next stages (rest of the app) wait for the user's review.
+- 2026-11-23 - UX stage 2, Review layers (D-V3-061): printability in Issues (run for the printer chosen on Export;
+  Printability page and stepper step removed, old links open Review), status strip only for warnings, review bar
+  without repeated counts and with one "Undo last edit", filters/arrows only when useful, Verify save/reload under
+  Technical details, one replan button in the Artwork editor, real minimum widths in Validation / widening texts.
+  UI only (app.js, app.css).  Tests updated: tests/e2e/drive_app.mjs + tests/test_l4_app.py, tests/e2e/drive_artwork.mjs
+  + tests/test_artwork_recolor.py.  Browser regression (13): 12 PASS after two test fixes (my URL regex in the
+  driver; the artwork test read the removed second replan button); 1 one-off timeout in the artwork test's gap step
+  that passed on re-run; test_l4_app::test_browser_rectangular_review_inspector_fill_and_reload still FAILS as before
+  (planning refused at 150 mm, D-V3-058 thresholds; unrelated); test_workflow_ui now PASSES.  Not committed; exe
+  not rebuilt.  tests/e2e/drive_ux_tour.mjs (manual tour, no test runs it) still visits the old Printability page.
+- 2026-11-23 - UX stage 3, Plan (D-V3-062): status strip only for warnings on every screen; planning and recovery
+  options in one folded "More options" list (Accepted plan folded); Physical size uses the Export printer; "Planning
+  limits"; no duplicate candidates link; locked intake details de-emphasized; plain planning texts; "layers" wording;
+  stale resize help fixed.  UI only (app.js, app.css).  Browser regression: test_l4_app browser workflow,
+  test_workflow_ui, candidate switch, speckle cleanup, job cancel (stop button), artwork panel: 6 PASS.  Not
+  committed; exe not rebuilt.  Noticed, not changed (server texts): proposal note "Visible features narrower than
+  1.2 mm" is fixed text; the issue card's threshold line mixes planning and printer limits.
+- 2026-11-23 - UX stage 4, Import (D-V3-063): sheet size shown with the name (border note under it); detail,
+  thickness, colors and planning limits under Advanced settings; one import label (no "propose" after a toggle).
+  UI only.  Test updated: tests/e2e/drive_band.mjs + tests/test_band_texts.py (form defaults, label after toggling).
+  Browser regression: band texts, test_l4_app browser workflow, artwork panel, test_workflow_ui: 4 PASS.  All four
+  screens of the approved audit are done; not committed; exe not rebuilt.
+- 2026-11-23 - Export download split button (user request): one split button per kit (main = selected format;
+  menu: Bambu Studio (.3mf), STL + STEP (.zip), Complete print kit (.zip); a kit with a 3MF starts on it; the pick is
+  remembered in the browser; the 3MF entry says when the frame is not in it); earlier kit rows use a small one.
+  New GET .../zip?content=cad (only cad/ and frame/ STL + STEP, from the kit folder, nothing exported again).
+  Tests: new tests/test_kit_download.py (zip contents byte-identical, refusal, nothing rewritten); drive_app +
+  test_l4_app browser workflow (default 3MF, menu, every format served, Escape, pick remembered); display frame
+  browser test: 3 PASS.  Export performance measured (no pipeline change, awaiting review): bear_face 225 mm scale 2
+  kit 27.6 s, of which STEP write 3.3 s + STEP read-back 10.6 s (50 %), STL 1.2 s, Bambu Studio CLI slice 4.3 s;
+  sailboat 8.4-13.2 s (STEP 18-20 %); STEP files are about 90 % of the kit size.  Not committed; exe not rebuilt.
+- 2026-11-23 - 3MF-first kits, STEP on request (D-V3-064): app kits with a Bambu project skip layer STEP (STL,
+  3MF, frame STEP and every check kept); STEP made on request beside the kit (kit_exports/<kit>) with own manifest +
+  checksums; kit folder never written; exporter recorded and compared; rebuilt layers must reproduce the kit STL byte
+  for byte; lock + temp folder + one rename; reuse when verified.  UI: STEP-dependent downloads run the job first,
+  status "STL verified · STEP on request".  Benchmark (app, 225 mm scale 2, P1S + frame, 2 rounds, 3MF CLI-verified
+  in all): bear_face kit 27.0 s / 27.3 MB -> 10.8 s / 2.3 MB, STEP on first request 17.2 s, reuse 0.3 s; sailboat
+  11.2 s / 8.9 MB -> 7.5 s / 1.1 MB, STEP request 4.4 s, reuse 0.3 s.  Tests: new tests/test_step_on_request.py (10);
+  updated test_l3_print_kit (status.step), drive_app + test_l4_app (3MF-first flow).  Regression: step/kit-download/
+  bambu3mf/bambu3mf_frame/display_frame/l3_print_kit/l4 browser workflow + kit delete: PASS; l0_core, l2_editor,
+  plan_checkpoint, review_save_concurrency, step_check, stroke_connectors, widening: 100 PASS; test_rect_cad 6 FAIL
+  identically at HEAD 9f70fab (planning refused by the 0.8 mm cutout limit, D-V3-058; unrelated).  Not committed;
+  exe not rebuilt.
+- 2026-11-23 - Project display name / inline rename (D-V3-065): display.json beside project.json; POST
+  /api/projects/<p>/display-name; pencil next to the title (Enter / check saves, Escape / X cancels, empty refused in
+  place); title, selector, project list and confirmations show it; id, folder, files, plans, kits and export names
+  unchanged.  Tests: new tests/test_project_rename.py (9: metadata only + nothing stale + restart, 6 refusals, unknown
+  project, browser via tests/e2e/drive_rename.mjs) PASS; drive_app reads the project id from the URL (the title shows
+  the display name); test_l4_app browser workflow PASS; test_workflow_ui failed once on the Issues panel not being
+  rendered yet (its earlier intermittent failure) and passed on re-run.  Not committed; exe not rebuilt.
+- 2026-11-23 - New exports use the display name (D-V3-065 addition): new kits name their 3MF after it; zip downloads
+  (file name and top folder) follow the current display name; safe file names; UTF-8 filename* header.  Tests: new
+  test_project_rename::test_new_exports_use_the_display_name; test_kit_download header checks adjusted; project
+  rename (10), kit download, STEP on request, test_l4_app browser workflow: PASS.  Not committed; exe not rebuilt.
+- 2026-11-23 - Import of an open project (D-V3-066): the stepper's Import step opens the usual Import form pre-filled
+  from the project (current image; width + height for rectangular projects); replace the image and/or change the
+  settings; POST reimport/check + reimport job (staging + swap, stoppable; "Edit artwork colors before planning"
+  honored); compatible artwork edits kept pixel for pixel, others dropped only after the inline confirmation;
+  replacement images kept beside the earlier ones; accepted-plan restore now brings back its own source image; kits
+  kept, "Kit from a previous image" when built from an earlier one.  Tests: new tests/test_reimport.py (8 incl.
+  accept -> replace -> restore and a browser test via tests/e2e/drive_reimport.mjs): PASS.  Regression:
+  test_plan_checkpoint, test_workflow_ui, test_project_rename, test_physical_thresholds, test_artwork_recolor,
+  test_l4_app: 69 PASS + test_api_workflow (fixed its kit-status expectation for D-V3-064's status.step) PASS;
+  test_l4_app::test_physical_resize_after_printability_findings and ..._width_and_height_in_the_same_project FAIL
+  identically at HEAD 9f70fab (risk count not lower after resize; 0.8 mm limit at 150 mm) - pre-existing, unrelated.
+  Not committed; exe not rebuilt.
+
+- 2026-11-23 - Import screen UX for an open project (D-V3-066 follow-up, UI only): compact centered form (max 720 px):
+  image row (72 px thumbnail, file name, Replace image...; drops anywhere on the row; after choosing, old -> new
+  thumbnails with "Keep current image"); Sheet group (size, or width + height) with a short artwork note whose
+  explanation is in a tooltip (the note now measures rectangular sheets too: sheet-geometry height_mm); technical
+  settings stay folded under Advanced settings (planning-limit notes moved into tooltips); Cancel returns to the step
+  Import was opened from without changing anything; the action says what happens ("No changes to apply" disabled /
+  "Apply and plan again" / "Replace image and plan again" / "... and prepare artwork").  New-project screen keeps the
+  large upload area.  No change to planning, geometry, source handling or history.  Tests: tests/test_reimport.py
+  (8, browser test extended: new project, existing project, Cancel, settings only, replace + revert, confirmation +
+  cancel, rectangular, phone width) and tests/test_band_texts.py (10): PASS; test_workflow_ui, test_project_rename,
+  test_plan_checkpoint, test_l4_app browser workflow: PASS; test_artwork_recolor browser panel timed out once at
+  "curved gap" (artwork editor, under load) and passed on re-run.  Screenshots: artifacts/reimport_v1/.
+  Not committed; exe not rebuilt.
+- 2026-11-26 - Artwork editor: resize a selected region (D-V3-067).  Move tool: resize handles on the selected
+  region, a compact % control (linked, or W / H with free proportions), live preview computed with the server's
+  exact arithmetic, Apply / Cancel (Enter / Esc), one `scale_region` edit in the working session (Undo / Redo /
+  Save / replay).  Whole-pixel nearest-neighbour copies (no new colors), enclosed details resized with the region,
+  painted over neighbours, the exposed area filled with the color around the outline or a chosen one; refused when
+  the region would break apart, leave the artwork or cover the frame.  Planner and export untouched.  Tests: new
+  tests/test_artwork_resize.py (11: enlarge, shrink with enclosed detail, free resize, neighbours covered and
+  split, same-color merge, ambiguous fill, break-apart refusal, bounds/frame, 120 random regions for palette and
+  exact replay, API session undo/redo/save/verify, browser via tests/e2e/drive_resize.mjs incl. preview == result
+  pixel for pixel): PASS.  Regression: test_artwork_recolor, test_artwork_responsive, test_artwork_fit,
+  test_artwork_move, test_reimport (64 with the new ones) and test_simplify_tips (10): PASS.  Screenshots:
+  artifacts/artwork_resize_v1/.  Not committed; exe not rebuilt.
+- 2026-11-26 - 3MF download named after the current project name (D-V3-065 follow-up): the Export download of a
+  kit's Bambu Studio project goes through GET /api/projects/<p>/kits/<k>/3mf, named "<display name>_<printer>.3mf"
+  at download time (as the zips); the kit's stored file is unchanged (kits stay immutable).  Tests:
+  test_project_rename (old kit's 3MF follows the rename, bytes unchanged), test_kit_download, test_step_on_request,
+  test_bambu3mf_frame, test_l4_app browser workflow (link check updated) and API workflow: PASS.  Not committed;
+  exe not rebuilt.
+- 2026-11-27 - Thin material check (D-V3-068), from project_4 issue #42.  The FDM geometry check measured thin
+  material on the sheet minus the perimeter band, so hidden material attached to the band edge read as a thin tip:
+  all 32 thin-material findings in the 7 workspace projects were this (none real).  Now measured with the band;
+  each thin part is classified as a loose piece, narrow connection, protrusion (reported by width as before) or
+  short tip (INFO when visible, not reported when hidden); widening guards use the same rule; hidden thin material
+  names whether the image or the planner made it narrow.  Workspace re-check: 32 -> 0 thin-material findings,
+  opening findings unchanged.  Tests: new tests/test_thin_material.py (3) and test_l3_print_kit, test_widening,
+  test_issue_review, test_physical_resize, test_simplify_tips (62 together); test_issue_inspector (incl. browser),
+  test_bambu3mf_frame, test_kit_download (11): PASS.  Not committed; exe not rebuilt.
+- 2026-11-28 - Subject tool, Phase 1 (D-V3-069), development mode only.  New core/subject_select.py (the
+  optimized SciPy min-cut behind a replaceable max-flow function), workspace/server endpoints
+  /api/projects/<p>/subject/{prepare,select,confirm,delete,release} (refused outside --dev; /api/info reports
+  "dev"), and a "Subject" tool in the Artwork editor (lasso; Shift/Alt or + / - clicks; preview with outline,
+  shared-color cuts in orange, enclosed background-colored areas left out in blue hatching; Confirm; several
+  subjects; Delete).  Measured: per-pixel-exact on 7 artworks (24 cases), cut 46-140 ms in the verification
+  script; in the browser on chupa (copy of the project): release -> preview 118-238 ms for later selections and
+  clicks, 910 ms for the first; page answered within 1 ms while a selection was computed; a superseded lasso's
+  answer was dropped.  Tests: new tests/test_subject_select.py (11) + test_artwork_move (6): PASS;
+  test_artwork_recolor without its 4 planning/browser tests (14): PASS.  The browser run over oski, project_4
+  and US was stopped by the system for low memory and not repeated.  Planner and export unchanged.  Not committed;
+  exe not rebuilt.
+- 2026-11-28 - Subject selection abandoned and removed (D-V3-070, user decision): the Subject tool of the entry
+  above (lasso + minimum cut, D-V3-069) and the separate native MobileSAM evaluation are both abandoned because
+  the selection quality was insufficient.  Removed: core/subject_select.py, tests/test_subject_select.py,
+  tests/e2e/drive_subject.mjs (all never committed); the Subject tool, its overlays, correction controls and
+  keys from app.js; the subject caching/mask storage from workspace.py; the /subject endpoints and the "dev"
+  flag of /api/info from server.py; LAYERFORGE_DEV from launcher.py (the --dev launcher itself is kept); the
+  MobileSAM test page, models and temporary onnxruntime/OR-Tools copies outside the repo.  No project held
+  subject data; no artwork, layer plan or export was touched.  Tests: test_artwork_move, test_artwork_resize,
+  test_artwork_session, test_artwork_paint, test_artwork_recolor: 63 PASS; py_compile of server/workspace/
+  launcher and node --check app.js: OK.  The second batch (test_artwork_fit, test_artwork_responsive,
+  test_simplify_tips, test_l4_launcher, test_app_lifecycle) was stopped by the system for low memory before
+  reporting and was not repeated.  Not committed; exe not rebuilt.

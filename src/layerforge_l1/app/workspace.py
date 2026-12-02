@@ -59,6 +59,7 @@ IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".jfif", ".jpe")  # .jfif/.jpe are JP
 MAX_UPLOAD_BYTES = 64 * 1024 * 1024
 SCALES = (1, 2, 4)
 KIT_ID = re.compile(r"kit_\d{8}_\d{6}x*")  # ids made by ``build_kit``; nothing else is ever deleted
+FRAME_RUN = re.compile(r"run_\d+")  # frame preview runs made by ``frame_preview``
 # Why actions that rebuild the artwork from the source cannot keep region recolors (yet).
 ARTWORK_LIMITS = {
     "Upscale & Retry": "it re-samples the source into a finer pixel grid, and recolors are recorded as exact pixel "
@@ -212,6 +213,49 @@ def check_detail_decisions(decisions: Any) -> dict[str, dict[str, str]]:
     return out
 
 
+def sheet_geometry_view(grid: Any) -> dict[str, Any]:
+    """Sheet, artwork aperture and perimeter band of a ``StackGrid`` (its own properties; no new arithmetic)."""
+
+    return {"sheet_mm": [round(v, 3) for v in grid.outer_mm],
+            "artwork_mm": [round(grid.artwork_mm, 3), round(grid.artwork_height_mm, 3)],
+            "perimeter_band_mm": round(grid.perimeter_band_mm, 3)}
+
+
+def sheet_geometry(width_mm: Any, scale: Any, height_mm: Any = None) -> dict[str, Any]:
+    """Geometry the planner would use for a sheet of this size and grid scale (``StackGrid.for_planner``)."""
+
+    from ..core.model import StackGrid
+
+    try:
+        width = float(width_mm)
+        height = None if height_mm in (None, "") else float(height_mm)
+        scale = int(scale)
+    except (TypeError, ValueError):
+        raise AppError("outer_mm and height_mm must be numbers; scale an integer") from None
+    if scale not in SCALES:
+        raise AppError(f"scale must be one of {SCALES}")
+    if not (width > 0 and (height is None or height > 0)):
+        raise AppError("the sheet size must be positive")
+    try:
+        grid = StackGrid.for_planner(width, scale, height)
+    except ValueError as error:
+        raise AppError(str(error)) from None
+    if grid.artwork_pixels < 1 or grid.artwork_rows < 1:
+        raise AppError(f"a {width:g} mm sheet leaves no artwork inside the perimeter band")
+    return sheet_geometry_view(grid)
+
+
+def frame_config(values: dict[str, Any] | None):
+    """A ``FrameConfig`` from form values (validated by ``FrameConfig`` itself)."""
+
+    from ..core.display_frame import FrameConfig, FrameError
+
+    try:
+        return FrameConfig.from_dict(values)
+    except FrameError as error:
+        raise AppError(f"frame settings: {error}") from None
+
+
 def process_from(values: dict[str, Any] | None):
     """A ``PrintProcess`` from form values (validated by ``PrintProcess`` itself)."""
 
@@ -345,6 +389,7 @@ class Workspace:
         # The last drawing preview per project (``art.planned_edit``): the edit that follows reuses it
         # when it is the same op on the same pixels (checked by hash), instead of computing it again.
         self._artwork_planned: dict[str, dict[str, Any]] = {}
+        self._region_index: dict[tuple[str, str, str | None], Any] = {}  # Move tool: (artwork dir, pixel hash, frame) -> RegionIndex
         self._basis_sha: dict[tuple[str, int, int], str] = {}  # artwork file stamp -> pixel hash
         self._basis_palette: dict[tuple[str, int, int], list[dict[str, Any]]] = {}  # file stamp -> palette rows
         self._issue_cache: dict[str, tuple[Any, dict[str, Any]]] = {}  # project -> (input stamps, issues)
@@ -386,12 +431,47 @@ class Workspace:
     def _save_record(self, name: str, record: dict[str, Any]) -> None:
         _write_json(self.root / name / "project.json", record)
 
+    # -- display name: editable metadata only (the project's id, folder, files, plans and kits keep ``name``) ------
+    DISPLAY_FILE = "display.json"  # its own file: never lost to a job that rewrites project.json meanwhile
+    DISPLAY_NAME_MAX = 120
+
+    def export_stem(self, name: str) -> str:
+        """File-name stem for new exports: the display name made safe for file names (the id if nothing is left)."""
+
+        from ..core.bambu3mf import safe_file_stem
+
+        return safe_file_stem(self.display_name(name)) or name
+
+    def kit_zip_filename(self, name: str, kit_id: str, content: str = "all") -> str:
+        return f"{self.export_stem(name)}_{kit_id}{'_stl_step' if content == 'cad' else ''}.zip"
+
+    def display_name(self, name: str) -> str:
+        data = _read_json(self.path(name) / self.DISPLAY_FILE)
+        value = data.get("display_name") if isinstance(data, dict) else None
+        return value if isinstance(value, str) and value.strip() else name
+
+    def set_display_name(self, name: str, display_name: Any) -> dict[str, Any]:
+        """Set the name shown for a project.  Only ``display.json`` is written: the project id (its folder and
+        URLs), its files, plans and print kits are unchanged, so nothing becomes stale."""
+
+        path = self.path(name)  # unknown project -> AppError
+        if not isinstance(display_name, str) or not display_name.strip():
+            raise AppError("the project name cannot be empty")
+        value = " ".join(display_name.split())  # trimmed, inner whitespace (tabs, line breaks) as single spaces
+        if len(value) > self.DISPLAY_NAME_MAX:
+            raise AppError(f"the project name is longer than {self.DISPLAY_NAME_MAX} characters")
+        if any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise AppError("the project name contains control characters")
+        _write_json(path / self.DISPLAY_FILE, {"display_name": value, "updated_utc": _now()})
+        return {"name": name, "display_name": value}
+
     def projects(self) -> list[dict[str, Any]]:
         rows = []
         for path in sorted(self.root.iterdir()):
             record = _read_json(path / "project.json") if path.is_dir() else None
             if record and record.get("schema") == APP_SCHEMA:
-                rows.append({"name": record["name"], "created_utc": record["created_utc"],
+                rows.append({"name": record["name"], "display_name": self.display_name(path.name),
+                             "created_utc": record["created_utc"],
                              "source": record["source"]["file"], "stage": self.stage(path.name)})
         return rows
 
@@ -434,7 +514,10 @@ class Workspace:
         return "new"
 
     # -- 1. import + L1 proposal ---------------------------------------------------------
-    def create(self, filename: str, data: bytes, settings: dict[str, Any]) -> str:
+    @staticmethod
+    def _check_image(filename: str, data: bytes) -> str:
+        """An uploaded image the intake can read (PNG or JPEG); returns its file suffix."""
+
         suffix = Path(filename).suffix.lower()
         if suffix not in IMAGE_SUFFIXES:
             raise AppError(f"{filename}: upload a flat-color PNG or JPEG ({', '.join(IMAGE_SUFFIXES)})")
@@ -450,6 +533,10 @@ class Workspace:
             raise AppError(f"{filename} is not a readable image: {error}") from None
         if kind not in ("PNG", "JPEG"):
             raise AppError(f"{filename} is a {kind} image; upload a flat-color PNG or JPEG")
+        return suffix
+
+    def create(self, filename: str, data: bytes, settings: dict[str, Any]) -> str:
+        suffix = self._check_image(filename, data)
         settings = self._proposal_settings(settings)
         base = slug(settings.pop("name", None) or Path(filename).stem)
         name, n = base, 1
@@ -667,6 +754,195 @@ class Workspace:
         shutil.rmtree(path / "artwork", ignore_errors=True)  # an empty log on the replaced artwork
         staging.replace(path / "proposal")
         return {"status": result["status"], "selected": result["selected"]}
+
+    # -- 1a. re-import: the Import screen of an existing project (D-V3-066) ------------------------------------------
+    # The import settings a project can change again; the rest (name, widening choice, cleanup) stay.
+    IMPORT_KEYS = ("outer_mm", "outer_height_mm", "scale", "thickness_mm", "max_colors", "material_width_mm",
+                   "cutout_width_mm")
+
+    def import_settings(self, record: dict[str, Any]) -> dict[str, Any]:
+        """The settings in use, as the Import form shows them (resize / upscale results included)."""
+
+        s = record["proposal_settings"]
+        return {"outer_mm": self.sheet_outer_mm(record), "outer_height_mm": self.sheet_height_mm(record),
+                "scale": self.processing_scale(record), "thickness_mm": float(s["thickness_mm"]),
+                "max_colors": int(s["max_colors"]), **self.thresholds(record).to_json()}
+
+    def _new_import_settings(self, record: dict[str, Any], given: dict[str, Any]) -> dict[str, Any]:
+        """The current settings with the given ones applied and checked.  A height that is not sent keeps a
+        rectangular sheet rectangular; an empty height (or one equal to the width) makes it square."""
+
+        unknown = sorted(set(given) - set(self.IMPORT_KEYS))
+        if unknown:
+            raise AppError(f"unknown import settings {unknown}; known: {list(self.IMPORT_KEYS)}")
+        new = dict(self.import_settings(record))
+        try:
+            for key in ("outer_mm", "thickness_mm", "material_width_mm", "cutout_width_mm"):
+                if given.get(key) not in (None, ""):
+                    new[key] = float(given[key])
+            for key in ("scale", "max_colors"):
+                if given.get(key) not in (None, ""):
+                    new[key] = int(given[key])
+            if "outer_height_mm" in given:
+                height = given["outer_height_mm"]
+                new["outer_height_mm"] = None if height in (None, "") else float(height)
+            if new["outer_height_mm"] is not None and abs(new["outer_height_mm"] - new["outer_mm"]) < 1e-9:
+                new["outer_height_mm"] = None
+            thresholds = Thresholds.from_json({k: new[k] for k in self.THRESHOLD_KEYS})
+        except (TypeError, ValueError, ThresholdError) as error:
+            raise AppError(f"invalid import setting: {error}") from None
+        if new["scale"] not in SCALES:
+            raise AppError(f"detail (scale) must be one of {SCALES}")
+        if not (new["outer_mm"] > 0 and (new["outer_height_mm"] or 1) > 0 and new["thickness_mm"] > 0
+                and 2 <= new["max_colors"] <= 32):
+            raise AppError("sheet size and thickness must be positive; max colors 2..32")
+        from ..core.model import StackGrid
+        from ..geometry_thresholds import check
+
+        try:
+            check(thresholds, StackGrid.for_planner(new["outer_mm"], new["scale"], new["outer_height_mm"]).mm_per_pixel)
+        except (ThresholdError, ValueError) as error:
+            raise AppError(str(error)) from None
+        return new
+
+    def reimport_check(self, name: str, given: dict[str, Any], image_sha256: str | None = None) -> dict[str, Any]:
+        """What applying the Import form would do, before anything is changed: the settings that change, whether
+        the image changes, what is replaced, kept and lost (artwork edits survive only changes that keep their
+        pixels: thickness, minimum widths, and a sheet size with the same proportions)."""
+
+        from ..core.propose import NOT_PLANNED
+
+        path, record = self.path(name), self.record(name)
+        current = self.import_settings(record)
+        new = self._new_import_settings(record, given)
+        image = bool(image_sha256) and image_sha256 != record["source"]["sha256"]
+        changed = sorted(k for k in current if (current[k] is None) != (new[k] is None)
+                         or (current[k] is not None and abs(float(current[k]) - float(new[k])) > 1e-9))
+        aspect = lambda v: v["outer_mm"] / (v["outer_height_mm"] or v["outer_mm"])  # noqa: E731
+        proportions = abs(aspect(current) - aspect(new)) > 1e-9
+        keeps_pixels = not image and not proportions and "scale" not in changed and "max_colors" not in changed
+        edited = self.edited_artwork(name, load=False) if (path / "proposal" / "proposal.json").is_file() else None
+        artwork_edits = edited["region_recolors"] if edited else 0
+        unsaved = self.unsaved_artwork(name)
+        proposal = _read_json(path / "proposal" / "proposal.json") or {}
+        manifest = _read_json(path / "review" / MANIFEST_NAME)
+        # The user's layer edits (the automatic cutout widening is made again when a review starts).
+        review_edits = sum((e.get("op") or {}).get("op") != "widen_openings"
+                           for e in ((manifest or {}).get("review") or {}).get("edits", []))
+        parked = sorted(p.parent.parent.name for p in (path / "reviews").glob(f"*/review/{MANIFEST_NAME}"))
+        keeps_choices = keeps_pixels and not ({"outer_mm", "outer_height_mm", "material_width_mm", "cutout_width_mm"} & set(changed))
+        choices = len(record.get("detail_decisions") or {})
+        checkpoint = self._checkpoint_view(path, record)
+        return {
+            "settings": new, "current": current, "changed": changed, "image_changed": image,
+            "proportions_changed": proportions, "replaces_plan": bool(proposal) and proposal.get("status") != NOT_PLANNED,
+            "artwork_edits": artwork_edits, "artwork_edits_kept": artwork_edits if keeps_pixels else 0,
+            "artwork_edits_lost": 0 if keeps_pixels else artwork_edits,
+            "review_edits_lost": review_edits, "saved_reviews_lost": parked,
+            "detail_choices_lost": 0 if keeps_choices else choices,
+            "unsaved_artwork": unsaved,
+            "accepted_plan": bool(checkpoint.get("exists")), "working_is_accepted": bool(checkpoint.get("working_is_accepted")),
+            "kits_kept": len(record.get("kits", [])),
+            "nothing_changed": not image and not changed,
+        }
+
+    def reimport_preflight(self, name: str, filename: str, data: bytes, given: dict[str, Any],
+                           confirm_loss: bool) -> tuple[dict[str, Any], str | None, str | None]:
+        """Refuse a re-import now (before queueing it, and again when it starts): unsaved artwork changes, an
+        unreadable image, nothing to apply, or anything unrecoverable lost without ``confirm_loss``."""
+
+        self.refuse_if_unsaved(name, "applying the Import settings")
+        suffix = self._check_image(filename, data) if data else None
+        sha = hashlib.sha256(data).hexdigest() if data else None
+        check = self.reimport_check(name, given, sha)
+        if check["nothing_changed"]:
+            raise AppError("nothing to apply: the image and the settings are the same as now")
+        lost = [f"{n} {what}" for n, what in ((check["artwork_edits_lost"], "artwork edit(s)"),
+                                              (check["review_edits_lost"], "layer edit(s) in the review"),
+                                              (len(check["saved_reviews_lost"]), "saved review(s) of other candidates"),
+                                              (check["detail_choices_lost"], "intake detail choice(s)")) if n]
+        if check["replaces_plan"] and not check["working_is_accepted"]:
+            lost.append("the current plan (it is not the accepted plan, so it cannot be restored)")
+        if lost and not confirm_loss:
+            raise AppError("applying this would discard " + ", ".join(lost) + "; confirm to continue")
+        return check, suffix, sha
+
+    def reimport(self, name: str, filename: str, data: bytes, given: dict[str, Any], plan: bool, confirm_loss: bool,
+                 progress: Callable[..., None]) -> dict[str, Any]:
+        """Apply the Import form to an existing project: a replacement image and/or changed settings, through the
+        normal intake and planner.  Planned beside the working plan and swapped in only when it finished (a failure
+        or a stop changes nothing; a new image file is removed again).  Artwork edits are planned again pixel for
+        pixel when the change keeps their pixels; otherwise they (and review edits, intake choices) are dropped,
+        only with ``confirm_loss``.  A replacement image is never edited with the old edits.  The accepted plan,
+        earlier source images and print kits are kept."""
+
+        from ..core.planning import PlanningConfig
+        from ..core.propose import ProposalConfig, propose
+
+        path, record = self.path(name), self.record(name)
+        check, suffix, sha = self.reimport_preflight(name, filename, data, given, confirm_loss)
+        new = check["settings"]
+        keep_edits = check["artwork_edits_kept"] > 0
+        edited = self.edited_artwork(name) if keep_edits else None
+        updated = copy.deepcopy(record)
+        s = updated["proposal_settings"]
+        s.update(outer_mm=new["outer_mm"], scale=new["scale"], thickness_mm=new["thickness_mm"], max_colors=new["max_colors"])
+        self._store_thresholds(s, Thresholds.from_json({k: new[k] for k in self.THRESHOLD_KEYS}))
+        for key in ("processing_scale", "sheet_outer_mm"):  # the Import values are the settings in use now
+            updated.pop(key, None)
+        if new["outer_height_mm"] is None:
+            updated.pop("sheet_outer_height_mm", None)
+        else:
+            updated["sheet_outer_height_mm"] = new["outer_height_mm"]
+        if check["detail_choices_lost"]:
+            updated["detail_decisions"] = {}
+        source_file = path / record["source"]["file"]
+        written = None
+        if sha and check["image_changed"]:
+            # A new file beside the earlier ones (an accepted plan may need them back).
+            stem, n = slug(Path(filename).stem), 1
+            written = path / "source" / f"{stem}{suffix}"
+            while written.exists():
+                n += 1
+                written = path / "source" / f"{stem}_{n}{suffix}"
+            written.write_bytes(data)
+            source_file = written
+            updated["source"] = {"file": written.relative_to(path).as_posix(), "original_name": filename, "sha256": sha}
+        planning = PlanningConfig(outer_sheet_mm=new["outer_mm"], scale=new["scale"], thickness_mm=new["thickness_mm"],
+                                  outer_sheet_height_mm=new["outer_height_mm"],
+                                  **{k: new[k] for k in self.THRESHOLD_KEYS})
+        artwork = None
+        if edited is not None:
+            artwork = {"target_rgb": edited["target_rgb"], "frame_color": edited["frame_color"],
+                       "composition_ops": edited["composition_ops"],
+                       "provenance": {**edited["provenance"], "carried_by": "import_settings"}}
+        staging = path / "proposal.next"
+        shutil.rmtree(staging, ignore_errors=True)
+        progress("REIMPORT_STARTING", image_changed=check["image_changed"], changed=check["changed"])
+        try:
+            with cancel.interruptible():
+                result = propose(source_file, staging, self.intake_config(updated), ProposalConfig(planning=planning, plan=plan),
+                                 progress, updated.get("detail_decisions") or None, artwork=artwork)
+        except StackError as error:
+            shutil.rmtree(staging, ignore_errors=True)
+            if written is not None:
+                written.unlink(missing_ok=True)
+            raise AppError(f"could not plan with these settings: {error}; nothing was changed") from None
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            if written is not None:
+                written.unlink(missing_ok=True)
+            raise
+        outgoing = self._set_aside(path, self.REPLACED_PARTS)
+        staging.replace(path / "proposal")
+        shutil.rmtree(path / "upscale", ignore_errors=True)
+        self._carry_artwork_log(path, outgoing, edited)
+        updated["candidate"] = None
+        self._save_record(name, updated)
+        self._drop_set_aside(path)
+        self._forget_caches(name)
+        return {"status": result["status"], "selected": result["selected"], "image_changed": check["image_changed"],
+                "changed": check["changed"], "artwork_edits_kept": check["artwork_edits_kept"]}
 
     # -- 1b. Upscale & Retry of a failed proposal ----------------------------------------------
     @staticmethod
@@ -1287,6 +1563,7 @@ class Workspace:
             files = self._copy_plan(path, staging)
             settings = fingerprint["settings"]
             info = {"schema": "layerforge.accepted_plan", "accepted_utc": _now(), "source_sha256": record["source"]["sha256"],
+                    "source": copy.deepcopy(record["source"]),
                     "settings": settings, "fingerprint": fingerprint, "summary": self._plan_summary(path, settings),
                     "bytes": sum(size for size, _ in files.values()), "files": files}
             _write_json(staging / self.CHECKPOINT_FILE, info)
@@ -1312,11 +1589,24 @@ class Workspace:
         if info is None:
             raise AppError("there is no accepted plan in this project; use Accept this plan first")
         if info["source_sha256"] != record["source"]["sha256"]:
-            raise AppError("the accepted plan belongs to another source image; nothing was changed")
+            self._accepted_source(path, info)  # its image must still be in source/ (refused otherwise)
         self.refuse_if_unsaved(name, "restoring the accepted plan")
         if self._fingerprint(path, self._plan_settings(record)) == info["fingerprint"]:
             raise AppError("the working plan is already the accepted plan; there is nothing to restore")
         return path, record, info
+
+    def _accepted_source(self, path: Path, info: dict[str, Any]) -> dict[str, Any]:
+        """The source entry of the image the accepted plan was made from (kept in ``source/`` when the image was
+        replaced), checked by its sha256.  Accepted plans saved before the entry was recorded are found by hash."""
+
+        entry = info.get("source")
+        if entry and (path / entry["file"]).is_file() and file_sha256(path / entry["file"]) == info["source_sha256"]:
+            return copy.deepcopy(entry)
+        for file in sorted((path / "source").iterdir()) if (path / "source").is_dir() else ():
+            if file.is_file() and file_sha256(file) == info["source_sha256"]:
+                return {"file": file.relative_to(path).as_posix(), "original_name": (entry or {}).get("original_name", file.name),
+                        "sha256": info["source_sha256"]}
+        raise AppError("the image the accepted plan was made from is no longer in this project; nothing was changed")
 
     def restore_plan(self, name: str, progress: Callable[..., None]) -> dict[str, Any]:
         """Replace the working plan by a copy of the accepted plan (no planning; the checkpoint is kept).
@@ -1352,6 +1642,8 @@ class Workspace:
                     restored[key] = copy.deepcopy(info["settings"][key])
                 else:
                     restored.pop(key, None)
+            if info["source_sha256"] != record["source"]["sha256"]:  # the plan was made from an earlier image
+                restored["source"] = self._accepted_source(path, info)
             self._save_record(name, restored)
             if self._fingerprint(path, self._plan_settings(self.record(name))) != info["fingerprint"]:
                 raise AppError("the restored plan does not match the accepted plan; the working plan was put back")
@@ -1774,13 +2066,15 @@ class Workspace:
 
     # -- 4. print kit (L3) ---------------------------------------------------------------
     def build_kit(self, name: str, process_values: dict[str, Any] | None,
-                  progress: Callable[..., None], bambu_printer: str | None = None) -> dict[str, Any]:
+                  progress: Callable[..., None], bambu_printer: str | None = None,
+                  frame_values: dict[str, Any] | None = None) -> dict[str, Any]:
         from ..core.bambu3mf import BAMBU_PRINTERS
         from ..core.printkit import build_print_kit
 
         path, record = self.path(name), self.record(name)
         self.check_artwork_matches_stack(name)
         process = process_from(process_values)
+        frame = None if frame_values is None else frame_config(frame_values)
         if bambu_printer and bambu_printer not in BAMBU_PRINTERS:
             raise AppError(f"unsupported Bambu printer {bambu_printer!r}")
         kit_id = "kit_" + datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -1788,16 +2082,119 @@ class Workspace:
             kit_id += "x"
         progress("KIT_STARTED", kit=kit_id, process=process.name)
         try:
+            # With a Bambu Studio project the layer STEP files are made on request (3MF-first, D-V3-064).
             kit = build_print_kit(self.review_dir(name), path / "kits" / kit_id, process, progress,
-                                  bambu_printer=bambu_printer or None)
+                                  bambu_printer=bambu_printer or None, project_name=self.display_name(name), frame=frame,
+                                  step=not bambu_printer)
         except BaseException:
             shutil.rmtree(path / "kits" / kit_id, ignore_errors=True)
             raise
         record = self.record(name)  # re-read: a kit may have been deleted while this one was built
         record["kits"].append({"id": kit_id, "created_utc": _now(), "status": kit["status"],
-                               "candidate": record.get("candidate")})
+                               "candidate": record.get("candidate"), "source_sha256": record["source"]["sha256"]})
         self._save_record(name, record)
         return {"kit": kit_id, "status": kit["status"]}
+
+    # -- optional display frame (D-V3-059) ----------------------------------------------------
+    def frame_plan(self, name: str, values: dict[str, Any] | None,
+                   process_values: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Frame dimensions and checks for the current reviewed stack; the settings are remembered."""
+
+        from ..core.display_frame import plan_frame, stack_summary
+        from ..core.model import load_stack
+
+        config = frame_config(values)
+        review_dir = self.review_dir(name)
+        plan = plan_frame(stack_summary(load_stack(review_dir)), config, process_from(process_values))
+        record = self.record(name)
+        record["frame"] = config.to_dict()
+        self._save_record(name, record)
+        plan["manifest_sha256"] = file_sha256(review_dir / MANIFEST_NAME)
+        return plan
+
+    def frame_preview(self, name: str, values: dict[str, Any] | None, process_values: dict[str, Any] | None,
+                      progress: Callable[..., None]) -> dict[str, Any]:
+        """Build the frame and the current sheets' STL into ``frame_preview/run_<n>`` for the assembly view.
+
+        The sheets' STL is the regular export (``export_stack``, STL only); it is reused from the previous
+        preview while the reviewed stack is unchanged.  ``frame_preview/current.json`` names the run shown;
+        older runs are removed when possible (a file the browser still reads stays until the next run)."""
+
+        from ..core.cad import export_stack
+        from ..core.display_frame import FrameError, export_frame, stack_summary
+        from ..core.model import load_stack
+
+        config = frame_config(values)
+        process = process_from(process_values)
+        review_dir = self.review_dir(name)
+        sha = file_sha256(review_dir / MANIFEST_NAME)
+        stack = load_stack(review_dir)
+        root = self.path(name) / "frame_preview"
+        root.mkdir(exist_ok=True)
+        current = _read_json(root / "current.json") or {}
+        run = 1 + max([int(p.name[4:]) for p in root.glob("run_*") if p.name[4:].isdigit()] or [0])
+        out = root / f"run_{run}"
+        try:
+            previous = root / str(current.get("run", "-")) / "sheets"
+            if current.get("manifest_sha256") == sha and (previous / "cad_manifest.json").is_file():
+                shutil.copytree(previous, out / "sheets")
+            else:
+                progress("FRAME_SHEETS_EXPORT", sheets=len(stack.sheets))
+                export_stack(stack, out / "sheets", step=False, progress=progress)
+            try:
+                report = export_frame(stack_summary(stack), config, out / "frame", process,
+                                      sheet_stl_dir=out / "sheets" / "stl", sheet_stl_ref="../sheets/stl/",
+                                      progress=progress)
+            except FrameError as error:
+                raise AppError(str(error)) from None
+        except BaseException:
+            shutil.rmtree(out, ignore_errors=True)
+            raise
+        _write_json(root / "current.json", {"run": out.name, "manifest_sha256": sha, "config": config.to_dict(),
+                                            "created_utc": _now()})
+        for old in root.glob("run_*"):
+            if old != out:
+                shutil.rmtree(old, ignore_errors=True)
+        record = self.record(name)
+        record["frame"] = config.to_dict()
+        self._save_record(name, record)
+        return {"status": report["status"], "frame_mm": report["frame_mm"], "problems": report["problems"]}
+
+    def _frame_view(self, name: str, path: Path, record: dict[str, Any], current_sha: str | None) -> dict[str, Any]:
+        from ..core.display_frame import FrameConfig
+
+        view: dict[str, Any] = {"defaults": FrameConfig().to_dict(), "settings": record.get("frame"), "preview": None}
+        current = _read_json(path / "frame_preview" / "current.json")
+        run = current.get("run") if isinstance(current, dict) else None
+        report = (_read_json(path / "frame_preview" / run / "frame" / "frame_report.json")
+                  if isinstance(run, str) and FRAME_RUN.fullmatch(run) else None)
+        if report is not None:
+            view["preview"] = {
+                **self._frame_report_view(name, f"frame_preview/{run}/frame", report),
+                "stale_layers": current.get("manifest_sha256") != current_sha,
+                "config": current.get("config"), "created_utc": current.get("created_utc"),
+            }
+        return view
+
+    def _frame_report_view(self, name: str, base: str, report: dict[str, Any]) -> dict[str, Any]:
+        import posixpath
+
+        parts = [{**part, "url": self.url(name, posixpath.normpath(f"{base}/{part['stl']}")) if part.get("stl") else None}
+                 for part in report["viewer"]["parts"]]
+        return {
+            "status": report["status"], "problems": report["problems"], "frame_mm": report["frame_mm"],
+            "cavity_mm": report["cavity_mm"], "walls_mm": report["walls_mm"], "checks": report["checks"],
+            "collisions": {"pass": report["collisions"]["pass"], "max_mm3": report["collisions"]["max_mm3"],
+                           "count": len(report["collisions"]["rows"])},
+            "files": [{**{k: row[k] for k in ("part", "print_size_mm", "step_valid", "stl_watertight")},
+                       "stl_url": self.url(name, f"{base}/{row['file_stl']}"),
+                       "step_url": self.url(name, f"{base}/{row['file_step']}")} for row in report["parts"]],
+            "section_url": self.url(name, f"{base}/{report['section']['file']}"),
+            "report_url": self.url(name, f"{base}/frame_report.json"),
+            "viewer": {"frame_mm": report["viewer"]["frame_mm"], "parts": parts},
+            "cap": report.get("cap"), "text": (report.get("text") or {}).get("text"),
+            "notes": report.get("notes", []),
+        }
 
     def kit_folder(self, name: str, kit_id: str) -> Path:
         """A kit's own directory: ``kits/<kit id>`` of this project, a real directory (not a link)."""
@@ -1820,7 +2217,8 @@ class Workspace:
         (symlinks, junctions) are removed as links and never followed, so nothing outside the
         kit folder is deleted.  ``print_kit.json`` goes last: if a file cannot be removed (open
         in another program, no permission) the kit stays listed with what is left, and deleting
-        again retries.  The record entry is dropped only when the folder is gone."""
+        again retries.  The record entry is dropped only when the folder is gone.  The STEP files made on
+        request for the kit (``kit_exports/<kit id>``) are removed first; the kit stays if they cannot be."""
 
         entry = self._kit_entry(name, kit_id)
         recorded = any(row["id"] == kit_id for row in self.record(name)["kits"])
@@ -1828,18 +2226,32 @@ class Workspace:
         if not recorded and not exists:
             raise AppError(f"no kit {kit_id!r} in project {name!r}")
         removed, failed, notes = 0, [], []
-        if not exists:
+        # The STEP files made on request for this kit (beside it) go first: if they cannot be removed the kit
+        # stays listed and deleting again retries.
+        exports = self.path(name) / self.KIT_EXPORTS / kit_id
+        if os.path.lexists(exports):
+            if _is_link(exports):
+                failed += _remove_link(exports, kit_id)
+            else:
+                more_removed, more_failed = _remove_tree(exports, keep_last="step_export.json")
+                removed += more_removed
+                failed += more_failed
+        if failed:  # nothing of the kit is touched while its STEP files remain
+            notes.append("the kit's STEP files could not all be removed; the kit was kept")
+        elif not exists:
             notes.append("the kit folder was already missing on disk; removed from the list")
         elif _is_link(entry):
             failed += _remove_link(entry, kit_id)
             notes.append("the kit entry was a link to another location; only the link was removed")
             removed += 0 if failed else 1
         elif entry.is_dir():
-            removed, failed = _remove_tree(entry, keep_last="print_kit.json")
+            more_removed, more_failed = _remove_tree(entry, keep_last="print_kit.json")
+            removed += more_removed
+            failed += more_failed
         else:
             failed += _remove_file(entry, kit_id)
             removed += 0 if failed else 1
-        gone = not os.path.lexists(entry)
+        gone = not os.path.lexists(entry) and not os.path.lexists(exports)
         if gone:
             record = self.record(name)
             record["kits"] = [row for row in record["kits"] if row["id"] != kit_id]
@@ -1850,19 +2262,92 @@ class Workspace:
     def verify_kit(self, name: str, kit_id: str) -> dict[str, Any]:
         from ..core.printkit import verify_checksums
 
+        from ..core.step_export import verify
+
         kit = self.kit_path(name, kit_id)
         bad = verify_checksums(kit)
-        return {"kit": kit_id, "checksums_ok": not bad, "changed_or_missing": bad, "checked_utc": _now()}
+        out = self.step_export_dir(name, kit_id)
+        step = None if not out.is_dir() else verify(out, kit)  # STEP made on request: its own checksums
+        return {"kit": kit_id, "checksums_ok": not bad, "changed_or_missing": bad, "checked_utc": _now(),
+                "step_checksums_ok": None if step is None else not step, "step_problems": step or []}
 
     def kit_path(self, name: str, kit_id: str) -> Path:
         return self.kit_folder(name, kit_id)
 
-    def kit_zip(self, name: str, kit_id: str) -> bytes:
+    KIT_ZIP_CONTENTS = ("all", "cad")
+    CAD_FOLDERS = ("cad/stl", "cad/step", "frame/stl", "frame/step")
+    KIT_EXPORTS = "kit_exports"  # STEP made on request for 3MF-first kits: kit_exports/<kit id>/ (beside the kit)
+
+    def step_export_dir(self, name: str, kit_id: str) -> Path:
+        self._kit_entry(name, kit_id)  # id format checked
+        return self.path(name) / self.KIT_EXPORTS / kit_id
+
+    def _kit_record(self, folder: Path) -> dict[str, Any]:
+        return json.loads((folder / "print_kit.json").read_text(encoding="utf-8"))
+
+    def kit_step(self, name: str, kit_id: str, progress: Callable[..., None] | None = None) -> dict[str, Any]:
+        """Make (or reuse) the verified layer STEP files of a 3MF-first kit, beside the kit (``core.step_export``);
+        the kit folder itself is not written to."""
+
+        from ..core.step_export import StepExportError, ensure_step
+
+        folder = self.kit_folder(name, kit_id)
+        try:
+            result = ensure_step(folder, self.step_export_dir(name, kit_id), progress)
+        except StepExportError as error:
+            raise AppError(str(error)) from error
+        return {"kit": kit_id, "reused": result["reused"], "layers": len(result["layers"]), "seconds": result["seconds"]}
+
+    def _step_ready(self, name: str, kit_id: str, folder: Path) -> Path | None:
+        """The verified STEP export folder of a 3MF-first kit, or None when it is not made (or not usable)."""
+
+        from ..core.step_export import verify
+
+        out = self.step_export_dir(name, kit_id)
+        return out if out.is_dir() and not verify(out, folder) else None
+
+    def kit_3mf(self, name: str, kit_id: str) -> tuple[Path, str]:
+        """(file, download name) of a kit's Bambu Studio project.  The stored file keeps the name it was built with
+        (kits are immutable); the download is named after the project's current display name, like the zips."""
+
         kit = self.kit_path(name, kit_id)
+        report = self._kit_record(kit).get("bambu_3mf") or {}
+        if report.get("status") != "WRITTEN" or not report.get("file"):
+            raise AppError("this print kit has no Bambu Studio project (.3mf)")
+        path = self.file(name, f"{kit.resolve().relative_to(self.path(name).resolve()).as_posix()}/{report['file']}")
+        # the same form as a kit built now: <project name>_<printer model>.3mf (bambu3mf.write_bambu_project)
+        model = re.sub(r" \d+(\.\d+)? nozzle$", "", str(report.get("printer") or "")).replace("Bambu Lab ", "").replace(" ", "_")
+        return path, f"{self.export_stem(name)}_{model}.3mf" if model else f"{self.export_stem(name)}.3mf"
+
+    def kit_zip(self, name: str, kit_id: str, content: str = "all") -> bytes:
+        """The kit as a zip, from the files already made (nothing is exported here).  ``content``: ``all`` = the
+        whole kit; ``cad`` = only the STL and STEP files of the layers and the display frame.  For a 3MF-first kit
+        the layer STEP files come from its verified STEP export (``cad/step/`` in the zip, with that export's
+        manifest and checksums); they must be made first (``kit_step``), else the zip is refused."""
+
+        if content not in self.KIT_ZIP_CONTENTS:
+            raise AppError(f"content must be one of {', '.join(self.KIT_ZIP_CONTENTS)}")
+        kit = self.kit_path(name, kit_id)
+        from ..core.step_export import needs_step
+
+        extra: list[tuple[Path, str]] = []
+        if needs_step(self._kit_record(kit)):
+            step = self._step_ready(name, kit_id, kit)
+            if step is None:
+                raise AppError("the layer STEP files of this kit are not made yet; request them first (Download -> "
+                               "STL + STEP or Complete print kit)")
+            extra = [(p, f"cad/step/{p.relative_to(step).as_posix().removeprefix('step/')}")
+                     for p in sorted(step.rglob("*")) if p.is_file()]
+        files = sorted(p for p in kit.rglob("*") if p.is_file())
+        if content == "cad":
+            files = [p for p in files if p.parent.relative_to(kit).as_posix() in self.CAD_FOLDERS]
         buffer = io.BytesIO()
+        top = f"{self.export_stem(name)}_{kit_id}"
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-            for file in sorted(p for p in kit.rglob("*") if p.is_file()):
-                archive.write(file, f"{name}_{kit_id}/{file.relative_to(kit).as_posix()}")
+            for file in files:
+                archive.write(file, f"{top}/{file.relative_to(kit).as_posix()}")
+            for file, arc in extra:
+                archive.write(file, f"{top}/{arc}")
         return buffer.getvalue()
 
     # -- artwork recolor (flat-color target, not a sheet) ------------------------------------
@@ -2057,6 +2542,8 @@ class Workspace:
 
         if not isinstance(request, dict):
             raise AppError("an artwork preview needs at_px and optionally box_px, color and source")
+        if request.get("op") == "move_region":
+            return self._artwork_move_select(name, request)
         with self._artwork_lock:
             directory, log, ctx = self._artwork_log(name, create=True)
             image, sha = self._working(directory, log)
@@ -2128,6 +2615,46 @@ class Workspace:
                 "stroke_px": selection["stroke_points_px"], "palette_after": copy.deepcopy(planned["palette_after"]),
                 "images": {k: self.url(name, f"artwork/preview/{k}.png", pid) for k in ("selection", "after", "before_after")},
                 "notes": notes}
+
+    REGION_INDEXES = 2  # artworks whose region index is kept (the current one and the one before an undo)
+
+    def _artwork_move_select(self, name: str, request: dict[str, Any]) -> dict[str, Any]:
+        """Move tool: the region at a point (optionally inside the box) with its exact pixels as row runs, so the
+        browser draws the outline and the drag preview itself, and the fill for the place it leaves (or the choices).
+
+        Every region of the working artwork is labelled once (``art.RegionIndex``), cached under the artwork's
+        pixel hash: a click reads only its region's box, and no image is decoded, encoded or sent.  An edit, undo,
+        redo, discard or save changes the hash (the session's or the log's), so a stale index is never used."""
+
+        from ..core import artwork as art
+
+        with self._artwork_lock:
+            directory, log, _ = self._artwork_log(name)
+            if log is None:
+                directory, log, _ = self._artwork_log(name, create=True)
+            session = self._session(directory)
+            stale = session is not None and art.session_stale(log, session)
+            sha = (session or log)["current_sha256"]
+            frame, mpp = log["base"]["frame_color"], log["base"]["mm_per_pixel"]
+            key = (str(directory.resolve()), sha, frame)
+            index = None if stale else self._region_index.get(key)
+            if index is None:
+                image, sha = self._working(directory, log)  # raises for an unusable session, as every preview does
+                index = art.RegionIndex(image, frame)
+                key = (str(directory.resolve()), sha, frame)
+                self._region_index.pop(key, None)
+                self._region_index[key] = index
+                while len(self._region_index) > self.REGION_INDEXES:
+                    self._region_index.pop(next(iter(self._region_index)))
+            try:
+                crop, bbox, selection = index.select(request.get("at_px"), request.get("box_px"), mpp)
+            except art.ArtworkError as error:
+                raise AppError(str(error)) from None
+        selection = {**selection, "regions": 1, "items": [], "colors": [selection["color"]]}  # as a one-region Select
+        # Resize handles: the region with what it encloses (resized together) and the colors around its outline.
+        filled = art.region_with_holes(crop)
+        return {"selection": selection, "region": index.runs(crop, bbox), "fill": index.fill_options(crop, bbox),
+                "outline": index.runs(filled, bbox), "outline_fill": index.fill_options(filled, bbox), "images": {}}
 
     def _artwork_preview_regions(self, name: str, request: dict[str, Any], image: Any, frame: str | None, mpp: float,
                                  sha: str, out: Path) -> dict[str, Any]:
@@ -2905,7 +3432,8 @@ class Workspace:
         path, record = self.path(name), self.record(name)
         current_sha = file_sha256(path / "review" / MANIFEST_NAME) if (path / "review" / MANIFEST_NAME).is_file() else None
         state: dict[str, Any] = {
-            "name": name, "record": record, "stage": self.stage(name), "physical": PHYSICAL_STATUS,
+            "name": name, "display_name": self.display_name(name), "record": record, "stage": self.stage(name),
+            "physical": PHYSICAL_STATUS, "import_settings": self.import_settings(record),
             "source_url": self.url(name, record["source"]["file"]),
         }
         proposal = _read_json(path / "proposal" / "proposal.json")
@@ -2915,6 +3443,11 @@ class Workspace:
             state["resize"] = self._resize_view(name, path, record, proposal)
             state["artwork"] = self._artwork_view(name, path, proposal)
         state["thresholds"] = self.thresholds_view(name)
+        try:  # the project's sheet as planned now (follows a physical resize)
+            state["geometry"] = sheet_geometry(self.sheet_outer_mm(record), self.processing_scale(record),
+                                               self.sheet_height_mm(record))
+        except AppError:
+            state["geometry"] = None
         state["checkpoint"] = self._checkpoint_view(path, record)
         if name in self.recovered:
             state["checkpoint"]["recovered"] = self.recovered[name]
@@ -2931,8 +3464,12 @@ class Workspace:
                 feature.pop("outline_mm", None)  # outlines are served by the issue inspector only
             estimate["map_urls"] = [self.url(name, f"printability/{m}") for m in estimate["maps"]]
             state["printability"] = estimate
+        if draft is not None:
+            state["frame"] = self._frame_view(name, path, record, current_sha)
+        # previous_image: built from an earlier source image of this project (recorded since D-V3-066; unknown before).
         state["kits"] = [{**self._kit_view(name, path, row["id"], current_sha), "created_utc": row.get("created_utc"),
-                          "candidate": row.get("candidate")}
+                          "candidate": row.get("candidate"),
+                          "previous_image": bool(row.get("source_sha256")) and row["source_sha256"] != record["source"]["sha256"]}
                          for row in reversed(record["kits"])
                          if KIT_ID.fullmatch(row["id"]) and not _is_link(path / "kits" / row["id"])
                          and (path / "kits" / row["id"] / "print_kit.json").is_file()]
@@ -3099,7 +3636,17 @@ class Workspace:
                                "thin_decorative_warnings", "narrow_openings_under_0_8mm")},
                            "vector_checks": check.get("vector_checks")})
         validation = draft["validation"]
+        manifest = _read_json(path / "review" / MANIFEST_NAME)
+        geometry = None
+        if isinstance(manifest, dict) and isinstance(manifest.get("grid"), dict):
+            from ..core.model import StackGrid
+
+            try:  # the reviewed sheets' own grid (what rim edits are checked against)
+                geometry = sheet_geometry_view(StackGrid.from_json(manifest["grid"]))
+            except (StackError, KeyError, TypeError, ValueError):
+                geometry = None
         return {
+            "geometry": geometry,
             "stale": draft["manifest_sha256"] != current_sha,
             "updated_utc": draft["updated_utc"],
             "status": draft["inspection"]["status"],
@@ -3142,7 +3689,8 @@ class Workspace:
         findings = [f for f in kit["printability"]["features"] if f["severity"] != "INFO"]
         folder = path / "kits" / kit_id
         missing = [row["file_stl"] for row in kit["assembly_back_to_front"] if not (folder / row["file_stl"]).is_file()]
-        missing += [row["file_step"] for row in kit["assembly_back_to_front"] if not (folder / row["file_step"]).is_file()]
+        missing += [row["file_step"] for row in kit["assembly_back_to_front"]
+                    if row.get("file_step") and not (folder / row["file_step"]).is_file()]
         return {
             "id": kit_id,
             "folder": f"{name}/kits/{kit_id}",
@@ -3159,7 +3707,8 @@ class Workspace:
             "filament_by_color": kit["filament_by_color"],
             "total_stack_height_mm": kit["total_stack_height_mm"],
             "not_included": kit["not_included"],
-            "bambu": self._bambu_view(name, base, kit.get("bambu_3mf")),
+            "bambu": self._bambu_view(name, base, kit.get("bambu_3mf"), f"/api/projects/{name}/kits/{kit_id}/3mf"),
+            "frame": self._kit_frame_view(name, path, base, kit.get("frame")),
             "images": {stem: self.url(name, f"{base}/previews/{stem}.png") for stem in
                        ("assembled_front", "assembled_side", "exploded_labelled", "source_comparison")
                        if (path / base / "previews" / f"{stem}.png").is_file()},
@@ -3168,9 +3717,32 @@ class Workspace:
             "guide_url": self.url(name, f"{base}/PRINT_AND_STACK_GUIDE.md"),
             "manifest_url": self.url(name, f"{base}/print_kit.json"),
             "zip_url": f"/api/projects/{name}/kits/{kit_id}/zip",
+            "cad_zip_url": f"/api/projects/{name}/kits/{kit_id}/zip?content=cad",
+            "step": self._kit_step_view(name, kit_id, folder, kit),
         }
 
-    def _bambu_view(self, name: str, base: str, report: dict[str, Any] | None) -> dict[str, Any] | None:
+    def _kit_step_view(self, name: str, kit_id: str, folder: Path, kit: dict[str, Any]) -> dict[str, Any]:
+        """in_kit: the layer STEP files are in the kit; ready: made on request and verified (beside the kit);
+        on_request: not made yet (nothing is made until a STEP download is asked for)."""
+
+        from ..core.step_export import needs_step, read
+
+        if not needs_step(kit):
+            return {"status": "in_kit"}
+        out = self._step_ready(name, kit_id, folder)
+        if out is None:
+            return {"status": "on_request"}
+        manifest = read(out)
+        return {"status": "ready", "created_utc": manifest["created_utc"], "exporter": manifest["exporter"],
+                "urls": {r["layer"]: self.url(name, f"{self.KIT_EXPORTS}/{kit_id}/{r['file']}") for r in manifest["layers"]}}
+
+    def _kit_frame_view(self, name: str, path: Path, base: str, frame: dict[str, Any] | None) -> dict[str, Any] | None:
+        if not frame:
+            return None
+        report = _read_json(path / base / frame["report"])
+        return None if report is None else self._frame_report_view(name, f"{base}/frame", report)
+
+    def _bambu_view(self, name: str, base: str, report: dict[str, Any] | None, download: str | None = None) -> dict[str, Any] | None:
         if report is None:
             return None
         check = report.get("bambu_studio_check") or {}
@@ -3181,7 +3753,9 @@ class Workspace:
             "process_preset": report.get("process_preset"), "notes": report.get("notes", []),
             "plates": [{k: p.get(k) for k in ("plate", "plate_name", "filament_slot", "color_hex", "bed_position_mm")}
                        for p in report.get("plates", [])],
-            "url": self.url(name, f"{base}/{report['file']}") if report.get("file") else None,
+            # the download route names the file after the current project name; else the stored file
+            "url": (download or self.url(name, f"{base}/{report['file']}")) if report.get("file") else None,
+            "frame": report.get("frame"),
         }
 
     def file(self, name: str, relative: str) -> Path:

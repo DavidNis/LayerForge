@@ -182,7 +182,9 @@ class _ThinGuard:
         self.kernel, self.radius = structure.kernel, structure.radius
         width_mm = structure.width_mm
         self.limit = max(1, int(np.ceil(width_mm * width_mm / 4 / (mpp * mpp))))
-        self.band = band  # the perimeter band is not counted as material, as in the checker
+        # The perimeter band is material (as in the checker, D-V3-068): it joins what touches it, and no
+        # thin pixel lies inside it.
+        self.band = band
         self.thin_before = self.thin(sheet.retained)
         self.visible_labels = cv2.connectedComponents(sheet.visible.astype(np.uint8), connectivity=4)[1]
         self.core_count = self._core_counts(self.core(sheet.retained), self.visible_labels)
@@ -191,9 +193,8 @@ class _ThinGuard:
         return cv2.erode(m.astype(np.uint8), self.kernel, borderType=cv2.BORDER_CONSTANT, borderValue=1).astype(bool)
 
     def thin(self, m: np.ndarray, band: np.ndarray | None = None) -> np.ndarray:
-        m = m & ~(self.band if band is None else band)
         opened = cv2.dilate(self.core(m).astype(np.uint8), self.kernel).astype(bool)
-        return m & ~opened
+        return m & ~opened & ~(self.band if band is None else band)
 
     def _core_counts(self, core: np.ndarray, labels: np.ndarray) -> np.ndarray:
         return np.bincount(labels[core], minlength=int(self.visible_labels.max()) + 1)
@@ -268,9 +269,10 @@ class _ThinGuard:
 
 class _ReportableThin:
     """No new thin-material issue as the printability geometry check reports it (``assess_printability``):
-    the same traced outline (``mask_to_geometry``), minus the perimeter band, the same thin parts
-    (``_narrow_parts`` at the process's minimum material width, ignoring residues under w**2 / 2) and the
-    same visibility rule (a part wholly behind the sheets in front is INFO, not reported).
+    the same traced outline (``mask_to_geometry``), the same thin parts (``thin_material_parts`` at the
+    process's minimum material width, the perimeter band counted as material, short tips left out: they
+    are INFO at most) and the same visibility rule (a part wholly behind the sheets in front is INFO,
+    not reported).
 
     The raster ``_ThinGuard`` limits how much 1.2 mm-thin material may *grow*; a few new pixels can still
     turn a thin part that was too small to report into a reported one (Chupa: the brown iris tip, 5 new
@@ -289,8 +291,6 @@ class _ReportableThin:
         self.mpp, (self.n, self.m) = stack.grid.mm_per_pixel, stack.grid.shape  # rows, columns
         self.width, self.simplify = width_mm, DEFAULT_SIMPLIFY_MM
         self.band = perimeter_band(stack)
-        p = stack.grid.perimeter_pixels
-        self.inner = ((p, self.n - p), (p, self.m - p))  # rows, columns inside the band
         front = np.zeros((self.n, self.m), bool)
         for sheet in stack.sheets[index + 1:]:  # widening removes only material a sheet in front covers
             front |= sheet.retained             # (sheet k's removals lie under sheets > k): unchanged
@@ -308,16 +308,14 @@ class _ReportableThin:
         from shapely.geometry import box
 
         from .cad import mask_to_geometry
-        from .printkit import _narrow_parts
+        from .printkit import thin_material_parts
 
         r0, r1, c0, c1 = window
         geometry = self._translate(mask_to_geometry(mask[r0:r1, c0:c1], self.mpp, self.simplify), r1, c0)
-        (top, bottom), (left, right) = self.inner
-        inside = top <= r0 and r1 <= bottom and left <= c0 and c1 <= right
-        region = geometry if inside else geometry.difference(self.band)  # same result: no band in the crop
-        if region.is_empty:
+        if geometry.is_empty:
             return []
-        residue, _ = _narrow_parts(region, self.width)
+        # The check's thin parts (band included, D-V3-068); short tips are never reported above INFO.
+        residue = [p for p, shape, _ in thin_material_parts(geometry, self.band, self.width) if shape != "tip"]
         if not residue:
             return []
         front = self.front[r0:r1, c0:c1]

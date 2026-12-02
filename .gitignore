@@ -69,3 +69,6 @@ artifacts/speckle_cleanup_v1/
 
 # Hebrew textbook build output (includes a headless-browser profile).
 docs/technical/engineering_he/build/
+
+# Regenerable build intermediates of the Hebrew engineering textbook (docs/technical/engineering_he/build.py)
+docs/technical/engineering_he/build/

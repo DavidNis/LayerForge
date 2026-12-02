@@ -1,0 +1,136 @@
+<h1>מתכנן השכבות: RevealPlanner</h1>
+<p>זה הפרק המרכזי במסמך. המתכנן הפעיל הוא <code>RevealPlanner</code> ב־<span class="ref" data-sym="class RevealPlanner">src/layerforge_l1/reveal_planner.py:296</span>, שרץ במצב <code>split_regions=True</code>. הנקודה היחידה שקוראת לו היא <code>plan_stack</code>, והיא מבצעת את הרצף הבא (<span class="ref" data-sym="exact_index -> RevealPlanner -> closure -> beam_search">src/layerforge_l1/core/planning.py:7</span>):</p>
+<div class="flow">
+<div class="n"><code>exact_index</code>: יעד RGB ← תוויות שלמות + פלטה</div><div class="a">▼</div>
+<div class="n"><code>RevealPlanner.__init__</code>: רשת פיזית, גרעין רוחב, פס היקפי, <b>תאים</b></div><div class="a">▼</div>
+<div class="n dec"><code>closure_with_refinement</code>: האם קיים פתרון? אם לא, חיתוך מקומי של התאים החסומים וניסיון נוסף</div><div class="a">▼ feasible</div>
+<div class="n"><code>beam_search</code>: רצף צבעים קצר של חשיפות מקסימליות</div><div class="a">▼</div>
+<div class="n"><code>eliminate_sheets</code>: מחיקת לוחות בדיעבד</div><div class="a">▼</div>
+<div class="n out"><code>materialize</code> ← מסכות <span class="m">M_k</span>, <span class="m">V_k</span> ← <code>SheetStack</code></div>
+</div>
+
+<h2>ייצוג הבעיה: אזורים ותאים</h2>
+<p><b>אזור מקור</b> הוא רכיב־4 של צבע אחד ביעד. <b>תא</b> הוא חלק של אזור בתוך אריח ריבועי בגודל 3.9 מ״מ (<code>cell_tile_mm</code>). שבר שקטן מ־0.9 מ״מ² מתמזג לתא שכן <b>מאותו אזור</b>, כדי שלא ייווצרו רסיסים (<span class="ref" data-sym="def build_cells">src/layerforge_l1/reveal_planner.py:86</span>).</p>
+<pre class="code" data-file="src/layerforge_l1/reveal_planner.py" data-lines="111-128"></pre>
+<figure><img class="w60" src="fig/bow_cells.png"><figcaption>איור 5.1: תאים על הפפיון של פרצוף הבדיקה (צבע אקראי לכל תא, קווי גבול בשחור, הגדלה פי 2). הקו השחור של הפפיון, הבטנות האדומות והשמיים חתוכים כולם לפי אותה רשת אריחים.</figcaption></figure>
+<div class="box doc"><span class="tag doc">DOCUMENTED</span> <b>למה תאים ולא אזורים שלמים.</b> לפי D-V3-022, עומק נקבע לכל <b>תא</b>, ולכן אזור קשיר אחד יכול להתפרס על כמה לוחות. <span class="tag obs">OBSERVED</span> בצב, אזור שחור אחד היה 82% מכל השחור. כשכל אזור נאלץ לעומק אחד, הוא נאלץ לעמוד לפני ירוק, חום וצהוב, ו־728 מ״מ² של שחור נראה נשארו בלי תמיכה (STATUS.md, 2026-10-21). פרק 11 מראה את אותו כשל על פרצוף הבדיקה: עם אזורים שלמים ה־closure נתקע, ועם תאים יש פתרון.</div>
+<p>גודל האריח מוגדר במ״מ, ולכן חלוקת התאים זהה בכל רזולוציה: <span class="m">\text{tile}=\max(2,\mathrm{round}(3.9/h_{\text{art}}))</span>. <span class="tag obs">OBSERVED</span> מספרי התאים בהרצות במסמך: 235 בעין (60 מ״מ, s=1), 2,908 במפרשית (225 מ״מ, s=1), ו־2,949 בפרצוף עם הפפיון (s=2).</p>
+
+<h2>המודל: חשיפה מלפנים לאחור</h2>
+<p>מסמנים את הלוחות לפי עומק <span class="m">k=0,\dots,S-1</span>, כש־0 הוא הלוח הקדמי. <b>משתני ההחלטה</b> הם:</p>
+<ul>
+<li>רצף צבעים <span class="m">c_0,\dots,c_{S-1}</span>, בלי שני לוחות סמוכים באותו צבע;</li>
+<li>לכל לוח, קבוצת התאים שהוא <b>חושף</b>, <span class="m">X_k\subseteq\mathcal{X}</span>, כשכל תא ב־<span class="m">X_k</span> הוא בצבע <span class="m">c_k</span>;</li>
+<li>הקבוצות <span class="m">X_k</span> זרות, והאיחוד שלהן הוא כל התאים שאינם מסגרת.</li>
+</ul>
+<p>קבוצת התאים ה<b>מכוסים</b> לפני לוח <span class="m">k</span> היא <span class="m">\mathcal C_k=F\cup\bigcup_{j&lt;k}X_j</span>, כאשר <span class="m">F</span> היא תאי המסגרת (<code>start_covered</code>). מסכת החומר של הלוח (<span class="ref" data-sym="def sheet_mask">src/layerforge_l1/reveal_planner.py:413</span>):</p>
+<div class="mb">M_k=\mathrm{Struct}\big(P\cup\mathrm{px}(\mathcal C_k\cup X_k)\big)\ \cup\ \mathrm{px}(X_k),\qquad V_k=\mathrm{px}(X_k)</div>
+<pre class="code" data-file="src/layerforge_l1/reveal_planner.py" data-lines="413-416"></pre>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>האינטואיציה הפיזית.</b> פיקסל שכבר נחשף בלוח קדמי מוסתר מאחוריו. לכן הלוח <span class="m">k</span> יכול להשאיר שם חומר <b>נסתר</b> כדי לחזק את עצמו, וזה לא משנה את התמונה. פיקסל שעוד לא נחשף חייב להיות <b>חור</b> בלוח <span class="m">k</span>, אחרת הוא יסתיר צבע שאמור להופיע מאחור. מכאן שהלוח הוא "כל מה שמותר לו להכיל ושאפשר לחבר מבנית" (<span class="m">\mathrm{Struct}</span>), ועוד הפיקסלים שהוא עצמו מציג.</div>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>משפט השחזור המדויק.</b> <i>טענה:</i> אם <span class="m">\mathrm{Struct}(U)\subseteq U</span> לכל <span class="m">U</span>, וכל התאים נחשפו, אז המבט הקדמי שווה ליעד.<br><i>הוכחה:</i> ניקח פיקסל <span class="m">x</span> בתא שנחשף בעומק <span class="m">d</span>. לכל <span class="m">k&lt;d</span>, התא של <span class="m">x</span> לא נמצא ב־<span class="m">\mathcal C_k\cup X_k</span>, ולכן <span class="m">x\notin U_k\supseteq\mathrm{Struct}(U_k)</span> ו־<span class="m">x\notin V_k</span>. כלומר <span class="m">x\notin M_k</span>. בעומק <span class="m">d</span>, <span class="m">x\in V_d\subseteq M_d</span>. לכן הלוח הקדמי ביותר עם חומר ב־<span class="m">x</span> הוא <span class="m">d</span>, וצבעו <span class="m">c_d=T(x)</span>. ∎ <span class="tag obs">OBSERVED</span> בכל ההרצות במסמך יצאו 0 פיקסלים שגויים, ו־<code>validate_stack</code> בודק את זה מחדש בנפרד.</div>
+
+<h2>Struct: התמיכה המבנית</h2>
+<p><code>structural_support(U, P, K)</code> מחשבת את <b>החומר שהגרעין יכול "לגרוף" כשהוא נכנס מההיקף</b> (<span class="ref" data-sym="def structural_support">src/layerforge_l1/reveal_planner.py:172</span>):</p>
+<pre class="code" data-file="src/layerforge_l1/reveal_planner.py" data-lines="184-209"></pre>
+<h3>שלושה שלבים</h3>
+<ol>
+<li><b>ליבה מעוגנת:</b> <span class="m">A=\mathrm{anch}_P(U\ominus K)</span>. אלה הרכיבים־4 של השחיקה שנוגעים בפס ההיקפי. <b>תמיכה:</b> <span class="m">S=(A\oplus K)\cap U</span>, שהיא פתיחה "מעוגנת" של <span class="m">U</span>.</li>
+<li><b>תיקון מדרגות אלכסוניות</b> (עד 8 סבבים). כשמשחקים את <span class="m">S</span> שוב, יכולים להופיע פיקסלי ליבה "תועים" שנוגעים בליבה המעוגנת רק באלכסון. הולידטור, שעובד בקשירות 4, רואה בהם ליבה יתומה. לכן מחפשים <b>גשר</b>: פיקסל שכן־4 ליתום, שהגרעין נכנס בו בתוך <span class="m">U</span>. מוסיפים את ההנפחה שלו. כל התוספת היא בתוך <span class="m">U</span>, ולכן התמונה לא משתנה.</li>
+<li><b>חיתוך</b> (עד 16 סבבים). אם אין גשר, מנתקים מהליבה המעוגנת ריבוע סביב היתום, שגודלו <span class="m">5+4i</span> בסבב <span class="m">i</span>. החומר שהליבה שם הצדיקה נעלם: אם היה נסתר הוא פשוט לא יודפס, ואם היה נראה הוא ידווח כלא נתמך.</li>
+</ol>
+<p><b>האינווריאנט</b> <span class="m">\mathrm{Struct}(U)\subseteq U</span> מתקיים בכל שלב, כי כל הנפחה נחתכת עם <code>covered</code>. זה התנאי שמשפט השחזור צריך.</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>מונוטוניות.</b> שלב 1 מונוטוני: אם <span class="m">U\subseteq U'</span>, השחיקה, העיגון וההנפחה כולן מונוטוניות, ולכן <span class="m">S\subseteq S'</span>. העיגון מונוטוני כי רכיב של קבוצה קטנה מוכל ברכיב של קבוצה גדולה, ולכן אם נגע ב־P הוא עדיין נוגע. שלבים 2 ו־3 הם תיקונים <b>היוריסטיים</b>, ואין הוכחה שהם שומרים על מונוטוניות. ההערה בראש הקובץ אומרת ש"structural_support only grows when the covered set grows" (<span class="ref" data-sym="The key property is monotonicity">src/layerforge_l1/reveal_planner.py:9</span>). לגבי שלב 1 זו עובדה. לגבי הקוד כולו זו <span class="tag unv">UNVERIFIED</span> הנחת תכנון. הולידטור הבלתי תלוי בודק בכל מקרה כל לוח בסוף.</div>
+
+<h2>unsupported_pixels: האם החשיפה בת־קיום</h2>
+<pre class="code" data-file="src/layerforge_l1/reveal_planner.py" data-lines="338-353"></pre>
+<p>נסמן <span class="m">V=\mathrm{px}(X)</span>, <span class="m">U=P\cup\mathrm{px}(\mathcal C)\cup V</span> ו־<span class="m">S=\mathrm{Struct}(U)</span>:</p>
+<div class="mb">\mathrm{Bad}_1=V\setminus R_n\big(S,\ S\cup V\big),\qquad n=\mathrm{round}(0.5/h)</div>
+<div class="mb">\text{if }\mathrm{Bad}_1=\emptyset:\quad \mathrm{Bad}_2=V\cap\Big(\mathrm{orphan}_P\big((S\cup V)\ominus K\big)\oplus K\Big)</div>
+<p><b>בדיקה 1:</b> כל פיקסל נראה חייב להיות בתמיכה, או במרחק של עד <span class="m">n</span> צעדי־4 ממנה דרך פיקסלים נראים. אלה ה"בליטות" (nubs): פינות קמורות וקצות קווים, שהשחיקה תמיד מעגלת. <b>בדיקה 2</b> רצה רק אם הראשונה עברה. היא בודקת את הלוח הגמור <span class="m">S\cup V</span> בדיוק כמו הולידטור. אם יש ליבה יתומה, כל פיקסל נראה בטווח הגרעין ממנה נכשל.</p>
+<div class="box doc"><span class="tag doc">DOCUMENTED</span> <b>למה צריך את בדיקה 2.</b> בליטות נראות סמוכות יכולות לבנות מחדש פס צר שהתמיכה "חתכה", ולייצר ליבה יתומה בלוח הגמור. ההרצה הראשונה על הצב נכשלה בגלל זה בדיוק: 17 מתוך 18 לוחות עברו, ובלוח שחור אחד היו שתי ליבות יתומות ברוחב פיקסל, על מדרגות אלכסוניות (STATUS.md, 2026-10-21). D-V3-022 מתאר את התיקון: "Extra checks align it with the existing validator's 4-connected orphan-core rule".</div>
+
+<h2>maximal_reveal: נקודת השבת הגדולה ביותר</h2>
+<pre class="code" data-file="src/layerforge_l1/reveal_planner.py" data-lines="355-369"></pre>
+<div class="mb">X^{(0)}=\{x\in\mathcal X\setminus\mathcal C:\ \mathrm{color}(x)=c\},\qquad X^{(i+1)}=X^{(i)}\setminus\mathrm{cells}\big(\mathrm{Bad}(\mathcal C,X^{(i)})\big)</div>
+<p>מתחילים מ<b>כל</b> התאים בצבע <span class="m">c</span> שעוד לא נחשפו. בכל סבב מוחקים כל תא שיש בו פיקסל לא נתמך, עד שאין מה למחוק.</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>למה זו הקבוצה הגדולה ביותר.</b> נגדיר <span class="m">F(X)=X\setminus\mathrm{cells}(\mathrm{Bad}(X))</span>. אם <span class="m">\mathrm{Struct}</span> מונוטוני, אז <span class="m">\mathrm{Bad}</span> הוא "אנטי־מונוטוני ביחס לתא": תא שנכשל בקבוצה <span class="m">X</span> ייכשל גם בכל <span class="m">Y\subseteq X</span> שמכילה אותו. הסיבה: ב־<span class="m">Y</span> יש פחות חומר מכוסה, ולכן התמיכה קטנה יותר, וגם יש פחות פיקסלים נראים שדרכם אפשר להגיע. לכן מחיקה היא תמיד בטוחה, וזה הטיעון של סעיף 3.12. התוצאה מכילה כל קבוצה חוקית של תאים בצבע <span class="m">c</span>, והיא יחידה. <span class="tag unv">CAVEAT</span> בדיקה 2 ותיקוני Struct אינם בהכרח מונוטוניים. לכן זו <b>הצדקת התכנון</b> ולא הוכחה מלאה של הקוד.</div>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>למה כדאי לחשוף מקסימום.</b> כל תא שנחשף עכשיו מגדיל את <span class="m">\mathcal C</span> של כל הלוחות מאחור. בזכות המונוטוניות, התמיכה שלהם רק גדלה. לכן חשיפה מקסימלית לא חוסמת שום אפשרות עתידית. התוצאה היא צמצום עצום של מרחב החיפוש: מכל מצב ולכל צבע יש <b>מעבר אחד בלבד</b>. במקום לבחור תת־קבוצה מתוך <span class="m">2^{|X|}</span>, בוחרים רק צבע. מספר הסבבים חסום במספר התאים, ובפועל הוא קטן.</div>
+
+<h2>closure: הכרעת היתכנות שלא תלויה בסדר</h2>
+<pre class="code" data-file="src/layerforge_l1/reveal_planner.py" data-lines="418-437"></pre>
+<p>עוברים על כל הצבעים שוב ושוב, round-robin. בכל פעם חושפים את המקסימום האפשרי לצבע, עד שסבב שלם לא מתקדם. אם בסוף <span class="m">\mathcal C</span> מכיל את כל התאים, יש פתרון. אחרת התאים שנשארו הם <b>קבוצת חסימה</b> (obstruction) מפורשת, והמשתמש מקבל אותה כמפה.</p>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>למה זה לא תלוי בסדר.</b> במודל מונוטוני, תא שאפשר לחשוף כש־<span class="m">\mathcal C</span> קטן אפשר לחשוף גם כש־<span class="m">\mathcal C</span> גדול יותר. מאחר ש־<span class="m">\mathcal C</span> רק גדל, כל סדר הוגן מגיע לאותה קבוצה סופית, הסגור (closure) של הפעולה "חשוף מקסימום". לכן, בתוך המודל ובכפוף להסתייגות על מונוטוניות, <b>closure feasible הוא תנאי הכרחי ומספיק</b> לקיום פתרון. אם closure נכשל, אף סדר לא יצליח. <span class="tag obs">OBSERVED</span> הקוד מנצל את זה ב־<code>propose</code>: כשה־closure נכשל, הוא מדלג על שאר ציוני ה־beam, "Closure does not depend on the beam score" (<span class="ref" data-sym="Closure does not depend on the beam score">src/layerforge_l1/core/propose.py:203</span>).</div>
+<p><span class="tag obs">OBSERVED</span> במפרשית ה־closure היה feasible, בשמונה לוחות round-robin ובכ־1.3 שניות. רצף החשיפות של ה־closure הוא כבר תוכנית חוקית במודל, אבל עם יותר לוחות. תפקיד ה־beam הוא לקצר אותה: 7 לוחות, ואחרי <code>eliminate_sheets</code> בהצעה המלאה 6.</p>
+
+<h2>beam_search: מעט לוחות</h2>
+<pre class="code" data-file="src/layerforge_l1/reveal_planner.py" data-lines="511-558"></pre>
+<ul>
+<li><b>מצב:</b> <span class="m">(\mathcal C,\ \text{colors},\ \text{reveals})</span>.</li>
+<li><b>מעבר:</b> לכל צבע, מלבד הצבע של הלוח הקודם, מחשבים <code>maximal_reveal</code>. חזרה על אותו צבע מיותרת, כי החשיפה הקודמת כבר הייתה מקסימלית. אם התוצאה ריקה, מדלגים.</li>
+<li><b>ביטול כפילויות:</b> המפתח הוא <code>np.packbits(nxt)</code>. שני מסלולים שמגיעים לאותה <span class="m">\mathcal C</span> שקולים מבחינת העתיד, ולכן נשמר רק הראשון.</li>
+<li><b>דירוג:</b> רק <code>beam_width = 6</code> המצבים הטובים עוברים לרמה הבאה. ב־<code>"area"</code> המפתח הוא <span class="m">(-\text{area}(\mathcal C),\ \#\text{unfinished colors})</span>. ב־<code>"colors"</code> הסדר הפוך.</li>
+<li><b>עצירה:</b> כשנמצא מצב שמכסה הכול, COMPLETE. כשאין הרחבות, או אחרי <code>max_sheets = 24</code> רמות, INCOMPLETE.</li>
+</ul>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>אילו הבטחות יש.</b> החיפוש מתקדם רמה אחרי רמה, כמו BFS עם גיזום. לכן הפתרון הראשון שנמצא הוא הקצר ביותר <b>מבין המצבים ששרדו את הגיזום</b>, ואין הבטחה לאופטימום גלובלי. חסם תחתון טריוויאלי ש<b>כן</b> מוכח: כל צבע צריך לפחות לוח אחד, כלומר <span class="m">S\ge|P|</span>. מספר ההערכות של <code>maximal_reveal</code> חסום ב־<span class="m">|P|+(S-1)\cdot B\cdot(|P|-1)</span>. <span class="tag obs">OBSERVED</span> במפרשית, תכנון ישיר: <span class="m">|P|=6</span> ו־<span class="m">S_{\text{beam}}=7</span> נותנים חסם של <span class="m">6+6\cdot6\cdot5=186</span>, ונמדדו 166. בפפיון: 49 הערכות ל־6 לוחות.</div>
+
+<h2>eliminate_sheets: מחיקת לוחות בדיעבד</h2>
+<pre class="code" data-file="src/layerforge_l1/reveal_planner.py" data-lines="380-411"></pre>
+<p>לוקחים לוח, מהקטן לגדול, ומנסים להעביר את כל התאים שלו ללוח <b>מאוחר יותר באותו צבע</b>. כל הלוחות שביניהם מאבדים את התאים האלה מ־<span class="m">\mathcal C</span>, ולכן כל אחד מהם נבדק מחדש ב־<code>unsupported_pixels</code>. ההעברה נשמרת רק אם כולם נשארים תקינים, ואחרי כל הצלחה החיפוש מתחיל מחדש.</p>
+<div class="box impl"><span class="tag obs">OBSERVED</span> <b>דוגמה אמיתית.</b> בהרצת <code>propose</code> על המפרשית (מועמד beam_area), ה־beam מצא 7 לוחות. <code>eliminate_sheets</code> העביר 118 תאים מעומק 3 ללוח באותו צבע בעומק 6, והתוצאה היא <b>6 לוחות</b> (<code>eliminated_sheets</code> בדוח). כלומר את כל התאים של הלוח הלבן (#F5F6EB) בעומק 3 אפשר היה להציג מהלוח הלבן בעומק 6, ואף אחד מהלוחות שביניהם לא איבד תמיכה כשהתאים האלה יצאו מ־<span class="m">\mathcal C</span> שלו. הקוד לא מתעד <b>למה</b> זה כך במקרה הזה, והמסמך לא מנחש.</div>
+
+<h2>materialize ודוח התפרים</h2>
+<p><code>materialize</code> עובר על רשימת החשיפות מלפנים לאחור ובונה לכל לוח את <span class="m">M_k</span> ואת <span class="m">V_k</span>. <code>plan_stack</code> הופך את הסדר לאחור־לפנים, וקורא ללוחות <code>layer_&lt;back index&gt;_&lt;color&gt;</code> (<span class="ref" data-sym="for depth in range(len(colors) - 1, -1, -1):  # back to front">src/layerforge_l1/core/planning.py:148</span>). <code>seam_report</code> סופר זוגות של פיקסלים שכנים־4 שנמצאים בתאים שונים <b>של אותו אזור</b> ובעומקים שונים:</p>
+<div class="mb">E=\big\{(a,b)\ \text{4-adjacent}:\ \mathrm{cell}(a)\neq\mathrm{cell}(b)\big\}</div><div class="mb">L_{\text{seam}}=h_{\text{art}}\cdot\big|\{(a,b)\in E:\ \mathrm{reg}(a)=\mathrm{reg}(b),\ \mathrm{depth}(a)\neq\mathrm{depth}(b)\}\big|</div>
+<p>תפר הוא מקום שבו אזור בצבע אחד מודפס בשני לוחות. בהרכבה הוא עלול להיראות כקו או כמדרגה. לכן הוא נכנס לבחירה בין המועמדים.</p>
+
+<h2>עידון מקומי של תאים אחרי closure שנכשל</h2>
+<p><span class="tag doc">DOCUMENTED</span> D-V3-035 מתאר כשל באיור של זוג: ה־closure נכשל בגלל <b>גרעיניות התאים</b>. כל תא חסום היה בר־תמיכה אם כל השאר היו לפניו. אבל תא אחד הכיל גם חלק רחב, שחייב לעמוד <b>לפני</b> שכן, וגם רסיס צר, שחייב לעמוד <b>מאחוריו</b>. לכן אין לתא הזה עומק אחד נכון. הפתרון: לחתוך מחדש רק את התאים החסומים, באריחים קטנים יותר (<span class="ref" data-sym="REFINEMENT_ROUNDS: tuple">src/layerforge_l1/reveal_planner.py:293</span>):</p>
+<pre class="code" data-file="src/layerforge_l1/reveal_planner.py" data-lines="474-494"></pre>
+<table class="t">
+<tr><th>סבב</th><th>אריח</th><th>שבר מינימלי</th><th>טבעות שכנים</th></tr>
+<tr><td>1</td><td>1.2 מ״מ</td><td>0.3 מ״מ²</td><td>0: רק החסומים</td></tr>
+<tr><td>2</td><td>1.2 מ״מ</td><td>0.3 מ״מ²</td><td>1</td></tr>
+<tr><td>3</td><td>0.8 מ״מ</td><td>0.1 מ״מ²</td><td>1</td></tr>
+<tr><td>4</td><td>0.8 מ״מ</td><td>0.1 מ״מ²</td><td>2</td></tr>
+</table>
+<p><code>refine_cells</code> חותך רק את התאים שנבחרו. כל חתיכה שומרת את האזור של התא שממנו באה. שבר קטן מתמזג רק עם חתיכה <b>מאותו הורה</b>, כדי שלא יבטל את העידון. הכללים הפיזיים, כלומר הגרעין, העיגון וסבולת הבליטות, לא משתנים. <span class="tag obs">OBSERVED</span> בפרצוף עם הגבות (פרק 11): לפני העידון 1,265 תאים, closure נכשל, 6 תאים חסומים (450 פיקסלים). אחרי סבב אחד: 1,291 תאים, closure feasible, ו־0.4 שניות. אם כבר הסבב הראשון של closure מצליח, הנתיב המקורי לא משתנה (<code>log == []</code>, נבדק ב־<span class="ref" data-sym="def test_feasible_images_keep_the_original_path">tests/test_refinement_and_details.py:85</span>).</p>
+<div class="box doc"><span class="tag doc">DOCUMENTED</span> <b>עידון רחב כחלופה.</b> עידון מינימלי לא תמיד נותן את מספר הלוחות הקטן ביותר. בזוג: עידון מינימלי נתן 16 לוחות ו־239 מ״מ תפרים, עם 4 טבעות שכנים 12 לוחות ו־142 מ״מ, ועידון של כל האיור 13 לוחות ו־96 מ״מ. לכן כשהיה צורך בעידון, <code>propose</code> מתכנן גם את החלופות הרחבות כמועמדים נוספים (<code>refinement_alternatives = (4, -1)</code>), והמשתמש בוחר.</div>
+
+<h2>מועמדים ובחירה</h2>
+<p><code>propose</code> מריץ את <code>plan_stack</code> פעם אחת לכל ציון beam, <code>area</code> ו־<code>colors</code>, ובמקרה הצורך גם את חלופות העידון. כל מועמד עובר <code>validate_stack</code>. הבחירה היא <b>לקסיקוגרפית</b> (<span class="ref" data-sym="selected = min(valid, key=lambda c:">src/layerforge_l1/core/propose.py:234</span>):</p>
+<div class="mb">\text{selected}=\arg\min_{\text{valid}}\big(S,\ \#\text{split regions},\ L_{\text{seam}}\big)</div>
+<p>אם למועמדים תקינים יש סדרי צבעים שונים, הדגל <code>DEPTH_ORDER_NOT_UNIQUE</code> מזהיר שהעומק לא נגזר מהתמונה. במפרשית, למשל, שני המועמדים יצאו בני 6 לוחות, אבל הצהוב נמצא בעומק 3 באחד ובעומק 5 בשני.</p>
+
+<h2>הניסוח הפורמלי, וההבדל בין היתכנות לאופטימיזציה</h2>
+<table class="t">
+<tr><th style="width:22%">רכיב</th><th>בניסוח</th><th>במימוש</th></tr>
+<tr><td>משתנים</td><td><span class="m">S</span>, <span class="m">(c_k)</span>, והחלוקה <span class="m">(X_k)</span> של התאים</td><td>רצף צבעים. <span class="m">X_k</span> נקבע תמיד כ־<code>maximal_reveal</code></td></tr>
+<tr><td>אילוץ צבע</td><td><span class="m">x\in X_k\Rightarrow\mathrm{color}(x)=c_k</span></td><td>ה־candidate מתחיל רק מתאים בצבע <span class="m">c</span></td></tr>
+<tr><td>הסתרה (occlusion)</td><td><span class="m">M_k\subseteq P\cup\mathrm{px}(\mathcal C_k\cup X_k)</span></td><td>האינווריאנט <span class="m">\mathrm{Struct}(U)\subseteq U</span></td></tr>
+<tr><td>היקף משותף</td><td><span class="m">P\subseteq M_k</span></td><td><span class="m">P</span> נמצא תמיד ב־<span class="m">U</span> ומעוגן. הולידטור בודק</td></tr>
+<tr><td>קשירות</td><td>לכל לוח רכיב־4 יחיד שמחובר ל־<span class="m">P</span></td><td>העיגון ב־<code>_anchored</code></td></tr>
+<tr><td>רוחב</td><td>אין ליבה יתומה עם גרעין <span class="m">k</span></td><td>בדיקה 2 ב־<code>unsupported_pixels</code></td></tr>
+<tr><td>נראות</td><td>כל <span class="m">V_k</span> בתוך <span class="m">M_k</span>, וכל פיקסל נראה נתמך או בליטה</td><td>בדיקה 1</td></tr>
+<tr><td>מטרה</td><td><span class="m">\min S</span>, ואז מספר האזורים המפוצלים והתפרים</td><td>beam (היוריסטי), eliminate ובחירה בין מועמדים</td></tr>
+</table>
+<div class="box derived"><span class="tag derived">ANALYSIS</span> <b>חומר: מקסימום ולא מינימום.</b> המתכנן <b>לא</b> ממזער חומר. כל לוח מכיל את כל החומר הנסתר שאפשר לחבר מבנית, והלוחות "מלאים ככל האפשר" (D-V3-013 מציין זאת לגבי מסכות מצטברות). זה מחזק את הלוח, ומבחינת סגירת אילוצים זה גם הכרחי: יותר חומר נותן תמיכה גדולה יותר לחשיפות הבאות. המחיר הוא חוט. <span class="tag hist">HISTORICAL</span> מתכנן ה־CP-SAT הניסיוני כן מזער חומר נסתר (<span class="m">\sum \text{area}\cdot(K-d)\,x_{r,d}</span>, פרק 10). במתכנן הנוכחי אין אופטימיזציה כזו.</div>
+
+<h2>סיבוכיות</h2>
+<p><span class="tag derived">ANALYSIS</span> נסמן <span class="m">n=N^2</span> פיקסלים ברשת, <span class="m">|K|</span> פיקסלים בגרעין, <span class="m">m</span> תאים ו־<span class="m">|P|</span> צבעים.</p>
+<ul>
+<li><b><code>unsupported_pixels</code>:</b> מספר קבוע של שחיקות והנפחות, <span class="m">O(n|K|)</span> כל אחת, ועד 24 סבבי תיקון בתוך Struct. תיוג רכיבים <span class="m">O(n)</span>. הגעה גאודזית <span class="m">O(n\cdot n_{\text{nub}})</span>. בסך הכול <span class="m">O(n|K|)</span> עם קבוע גדול. הפעולות וקטוריות, ב־C (OpenCV).</li>
+<li><b><code>maximal_reveal</code>:</b> לכל היותר <span class="m">m</span> סבבים, כי כל סבב מוחק לפחות תא אחד. בפועל מעט סבבים.</li>
+<li><b><code>closure</code>:</b> לכל היותר <span class="m">S_{rr}\cdot|P|</span> קריאות ל־<code>maximal_reveal</code>.</li>
+<li><b><code>beam_search</code>:</b> <span class="m">O(S\cdot B\cdot|P|)</span> קריאות. בזיכרון: <span class="m">B\cdot|P|</span> מצבים, וכל אחד מחזיק רשימת חשיפות באורך <span class="m">m</span> לכל לוח.</li>
+<li><b><code>eliminate_sheets</code>:</b> עד <span class="m">S^2</span> ניסיונות, כל אחד עם עד <span class="m">S</span> בדיקות.</li>
+</ul>
+<p><span class="tag obs">OBSERVED</span> הרזולוציה היא צוואר הבקבוק המעשי. במפרשית בקנה מידה 1 (576²) כל התכנון לקח 8 עד 13 שניות. בזוג בקנה מידה 2 (1152²), כל ההצעה לקחה 364 שניות כשהמחשב לא היה עמוס, ושיא הזיכרון היה 1.03 GB (D-V3-036). הכפלת הרזולוציה מכפילה את <span class="m">n</span> פי 4, ואת <span class="m">|K|</span> בערך פי 4, כך שהזמן גדל בערך פי 16 לכל קריאה. כתוצאה מכך, ניסיונות רבים על הצב בקנה מידה 4 הופסקו בגלל לחץ זיכרון (STATUS.md, 2026-10-21).</p>
+
+<h2>מגבלות</h2>
+<ul>
+<li><span class="tag gap">LIMITATION</span> <b>אין אופטימליות:</b> ה־beam יכול לפספס פתרון קצר יותר. החסם התחתון היחיד שמוכח הוא מספר הצבעים.</li>
+<li><span class="tag gap">LIMITATION</span> <b>מונוטוניות חלקית:</b> התיקונים ב־Struct ובדיקה 2 הם היוריסטיקות. ה־closure הוא הכרעה מדויקת רק במודל המונוטוני.</li>
+<li><span class="tag gap">LIMITATION</span> <b>גרעיניות:</b> העידון חסום בארבעה סבבים. קיים מקרה בדיקה שבו העידון לא עוזר ומדווח ככזה (<code>test_refinement_is_bounded_and_reported_when_it_cannot_help</code>).</li>
+<li><span class="tag gap">LIMITATION</span> <b>תקרת לוחות:</b> אחרי <code>max_sheets = 24</code> החיפוש עוצר עם INCOMPLETE. <span class="tag doc">DOCUMENTED</span> התמנון (12 צבעים) נכשל ב־closure בגדלים 100, 150 ו־200 מ״מ, ובניסיון בגודל 236 מ״מ הוא הגיע לתקרת 24 הלוחות (D-V3-037).</li>
+<li><span class="tag gap">LIMITATION</span> <b>רוחב שמרני:</b> בקנה מידה 1 הבדיקה דורשת בפועל 1.95 מ״מ (סעיף 3.5). לכן ייתכן שעל רשת עדינה יותר האיור כן ניתן לתכנון.</li>
+</ul>

@@ -650,6 +650,7 @@ def test_browser_artwork_panel(app):
     assert result["review_tools"]["tools"] == 0 and result["review_tools"]["artwork_panel"] == 1
     assert result["review_tools"]["artwork_tab"].endswith("/review")
     assert "Plan sheets from this artwork" in result["try_again"] and result["try_again_in_view"] and result["replan_label"] == "Plan sheets from this artwork"
+    assert result["replan_buttons"] == 1  # one planning action in the editor (stage 2: the duplicate panel is gone)
 
 
 def test_artwork_edits_are_not_resampled_to_other_proportions(app):

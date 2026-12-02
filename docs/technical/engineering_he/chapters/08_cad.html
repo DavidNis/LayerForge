@@ -1,0 +1,84 @@
+<h1>CAD וייצור: ממסכה למודל מודפס</h1>
+<p>מסכה תקינה עדיין אינה מודל. הפרק עוקב אחרי ארבעה מעברים: מסכה לפוליגונים, פוליגונים למוצק, מוצק לקבצים, וקבצים חזרה למסכה. המעבר האחרון הוא <b>בדיקה</b>: כל הבדיקות ותמונות התצוגה מחושבות מה־STL כפי שנקרא מחדש מהדיסק, ולא מהמסכה המקורית (D-V3-009, D-V3-023). כך מה שנבדק הוא מה שיודפס בפועל.</p>
+
+<h2>ממסכה לפוליגונים: mask_to_geometry</h2>
+<pre class="code" data-file="src/layerforge_l1/core/cad.py" data-lines="44-65"></pre>
+<ol>
+<li><b>Contours:</b> <code>cv2.findContours</code> במצב <code>RETR_CCOMP</code> מחזיר היררכיה של שתי רמות: גבול חיצוני, ובתוכו חורים. <code>CHAIN_APPROX_SIMPLE</code> משאיר רק את קודקודי הפינות של כל קטע ישר. ה־contour עובר דרך <b>מרכזי</b> פיקסלי הגבול.</li>
+<li><b>פוליגונים:</b> כל contour חיצוני הופך ל־<code>Polygon(shell, holes)</code> במ״מ, ו־<code>buffer(0)</code> מתקן גאומטריה לא תקינה, למשל שפה שחוצה את עצמה.</li>
+<li><b>הזזה בחצי פיקסל:</b> <code>buffer(h/2, join_style=mitre)</code> מזיז את הגבול ממרכזי הפיקסלים ל<b>שפות</b> שלהם. <span class="tag derived">ANALYSIS</span> במדרגה צירית, הזזה ב־<span class="m">h/2</span> עם פינות חדות (mitre) נותנת בדיוק את גבול הפיקסלים. באלכסון התוצאה כבר אינה מדרגה, ולכן נדרש שלב 5.</li>
+<li><b>פישוט:</b> <code>simplify(0.03 mm, preserve_topology=True)</code>, Douglas–Peucker שלא משנה טופולוגיה. הוא מוריד את מספר הקודקודים, ולכן גם את גודל הקבצים.</li>
+<li><b>תיקון לפיקסל מדויק:</b> <code>_match_mask</code> עושה רסטריזציה לגאומטריה ומשווה למסכה. בכל פיקסל שחסר או מיותר, היא מוסיפה או מורידה ריבוע מלא, ומנסה עד 4 סבבים (<span class="ref" data-sym="def _match_mask">src/layerforge_l1/core/cad.py:68</span>).</li>
+</ol>
+<div class="box doc"><span class="tag doc">DOCUMENTED</span> <b>למה צריך את שלב 5: "זנבות" ברוחב פיקסל.</b> contour שעובר דרך מרכזי פיקסלים הופך זנב ברוחב פיקסל אחד לקוץ ברוחב אפס, ו־<code>buffer(0)</code> מוחק אותו. בזוג, הייצוא הראשון של מועמד בן 12 לוחות נכשל ב־4 פיקסלים. אחרי התיקון התוצאה הייתה 0 פיקסלים, מוצקים בודדים ו־STL אטום (D-V3-035, STATUS 2026-10-28). התיקון חל <b>רק</b> כשיש הבדל: גאומטריה שכבר תואמת חוזרת כמו שהיא, ולכן ערימות קודמות מיוצאות בדיוק כמו קודם.</div>
+
+<h2>ממוצק לקבצים: אקסטרוזיה, חורים ושפה</h2>
+<pre class="code" data-file="src/layerforge_l1/geometry.py" data-lines="84-109"></pre>
+<p>כל פוליגון הופך לפאה של OCCT: wire חיצוני, ועוד wire פנימי לכל חור. הפאה עוברת <code>extrudeLinear</code> לעובי הלוח (ברירת מחדל 1.6 מ״מ). בגלל שכל חור הוא wire פנימי, הוא <b>חור אמיתי שעובר דרך כל המוצק</b>, כמו שדורש <span class="ltr">AGENTS.md</span> ("Cutouts must remain true holes in the CAD"). אם יש כמה פוליגונים הם מאוחדים ב־<code>fuse</code>, אבל לוח תקין הוא תמיד פוליגון אחד. <b>שפה</b> (rim) היא אופציונלית: חיתוך של הגאומטריה עם פס היקפי ברוחב נתון, שעולה מעל עובי הלוח ומתאחד עם הבסיס. לוח שיש לו שפה נח בהרכבה על השפה של הלוח שמתחתיו, ולכן <code>stack_height_mm</code> הוא הגובה הכולל של השפה.</p>
+<figure><img class="w60" src="fig/sail_hull_polygons.png"><figcaption>איור 8.1: הגאומטריה המישורית של לוח הגוף במפרשית (הצעה מלאה, קנה מידה 1), כפי ש־<code>sheet_geometry</code> מחזירה אותה לפני האקסטרוזיה: פוליגון אחד עם 5 חורים (באדום).</figcaption></figure>
+
+<h2>STEP, STL ופתיחה מחדש</h2>
+<p><code>export_stack</code> כותב לכל לוח קובץ STEP, שהוא B-rep מדויק, וקובץ STL, שהוא משולשים בסבולת של 0.02 מ״מ ו־0.2 רדיאן. אחר כך הוא <b>פותח את שניהם מחדש</b> ובודק: מספר המוצקים ותקינות ב־STEP (<code>isValid</code>), אטימות ומספר רכיבים ב־STL, ונפח מול שטח × עובי (<span class="ref" data-sym="def export_stack">src/layerforge_l1/core/cad.py:199</span>). <span class="tag obs">OBSERVED</span> בהצעה המלאה של המפרשית:</p>
+<table class="t">
+<tr><th>לוח (מאחור · צבע)</th><th>פוליגונים</th><th>חורים</th><th>קודקודים</th><th>מוצקי STEP</th><th>משולשים</th><th>אטום</th><th>רכיבים</th><th>נפח STL (מ״מ³)</th><th>סטייה מהנפח הצפוי</th></tr>
+<tr><td class="l">0 · #F5F6EB</td><td>1</td><td>0</td><td>5</td><td>1</td><td>12</td><td>✓</td><td>1</td><td>81,000.00</td><td>0.0000%</td></tr>
+<tr><td class="l">1 · #AAD7F4</td><td>1</td><td>1</td><td>195</td><td>1</td><td>772</td><td>✓</td><td>1</td><td>78,676.33</td><td>0.0000%</td></tr>
+<tr><td class="l">2 · #F9C832</td><td>1</td><td>4</td><td>218</td><td>1</td><td>864</td><td>✓</td><td>1</td><td>78,429.30</td><td>0.0000%</td></tr>
+<tr><td class="l">3 · #774627</td><td>1</td><td>5</td><td>323</td><td>1</td><td>1,284</td><td>✓</td><td>1</td><td>77,208.16</td><td>0.0000%</td></tr>
+<tr><td class="l">4 · #AAD7F4</td><td>1</td><td>2</td><td>353</td><td>1</td><td>1,404</td><td>✓</td><td>1</td><td>74,854.98</td><td>0.0000%</td></tr>
+<tr><td class="l">5 · #1C478D</td><td>1</td><td>1</td><td>56</td><td>1</td><td>216</td><td>✓</td><td>1</td><td>36,773.09</td><td>0.0000%</td></tr>
+</table>
+<p>הלוח האחורי הוא ריבוע מלא בגודל 225×225×1.6, כלומר 81,000 מ״מ³, ואכן יש לו 5 קודקודים (הראשון חוזר) ו־12 משולשים. <span class="tag derived">ANALYSIS</span> השטח של הגאומטריה שונה משטח המסכה ב־0.007% עד 0.019% (<code>traced_area_vs_mask_pct</code>). ההפרש נובע מהפישוט ב־0.03 מ״מ. הוא קטן מכדי לשנות פיקסל ברסטריזציה ברוב קולות, ולכן אין הבדל בפיקסלים.</p>
+
+<h2>מה־STL בחזרה למסכה</h2>
+<pre class="code" data-file="src/layerforge_l1/core/cad.py" data-lines="133-149"></pre>
+<p><code>stl_footprint</code> לוקחת את המשולשים שפונים למעלה (<span class="m">n_z&gt;0.5</span>) ומאחדת אותם לגאומטריה מישורית. <code>rasterize_geometry</code> הופכת את הגאומטריה הזאת לרשת. ההערה בקוד מסבירה למה לא ממלאים כל משולש בנפרד: מילוי כזה כולל גם את הגבולות, ולכן מכסה יותר מדי לאורך שפות אלכסוניות. <code>revalidate_cad</code> מריצה את כל הולידטורים על המסכות שהתקבלו מה־STL, ומשווה את המבט הקדמי מה־STL למבט הקדמי המתוכנן (<span class="ref" data-sym="def revalidate_cad">src/layerforge_l1/core/cad.py:295</span>). בלוחות וקטוריים נבדקת גם הסטייה הממוצעת של הגבול, <span class="m">|G\,\triangle\,G_{\text{STL}}|/\mathrm{len}(\partial G)\le10^{-3}</span> מ״מ, כי STL שומר קואורדינטות ב־float32.</p>
+<p><span class="tag obs">OBSERVED</span> במפרשית כל ששת הלוחות יצאו <code>stl_px_diff_from_mask = 0</code> ו־<code>geometry_px_diff_from_mask = 0</code>. גם המבט הקדמי מה־STL יצא 0 פיקסלים שגויים מתוך 262,144, ו־<code>revalidate_cad.pass = True</code>. הייצוא עם הבדיקה לקח 9.9 שניות.</p>
+<div class="row">
+<figure><img src="fig/sail_exploded.png" style="width:62mm"><figcaption>איור 8.2: תצוגה מפוצצת (<code>exploded_view</code>), מהמסכות שחושבו מה־STL.</figcaption></figure>
+<figure><img src="fig/sail_assembled_front.png" style="width:62mm"><figcaption>איור 8.3: מבט קדמי מורכב, מה־STL שנקרא מחדש.</figcaption></figure>
+</div>
+
+<h2>ערכת ההדפסה: שלוש רמות סטטוס שלא מתערבבות</h2>
+<p>D-V3-029 מגדיר שלוש רמות נפרדות, שאף פעם לא מתמזגות לציון אחד:</p>
+<table class="t">
+<tr><th>רמה</th><th>ערכים</th><th>על מה היא מבוססת</th></tr>
+<tr><td><b>cad</b></td><td>CAD_VALID או לא</td><td>ולידטורים PASS. כל STEP הוא מוצק אחד תקין, וכל STL הוא רכיב אטום אחד. הנפחים של STEP ושל STL בטווח 0.01% מהצפוי. הגאומטריה שנקראה מחדש שווה למסכות. המבט הקדמי מה־STL שווה ליעד.</td></tr>
+<tr><td><b>fdm_estimate</b></td><td>NO_RISKS_FOUND / RISKS_REPORTED / UNSUPPORTED_FEATURES</td><td>הגאומטריה המישורית ופרמטרי התהליך. <b>זו הערכה</b>, לא slicer ולא הדפסה.</td></tr>
+<tr><td><b>physical</b></td><td>תמיד NOT_VERIFIED</td><td>אין בקוד שום דבר שיכול לשנות את הערך הזה. רק הדפסה אמיתית (L-G10) יכולה.</td></tr>
+</table>
+
+<h2>הערכת FDM: האלגוריתמים</h2>
+<p><code>assess_printability</code> עובדת על הגאומטריה שמיוצאת בפועל (<span class="ref" data-sym="def assess_printability">src/layerforge_l1/core/printkit.py:151</span>). התהליך מוגדר ב־<code>PrintProcess</code>, שערכי ברירת המחדל שלו מסומנים במפורש כ־ASSUMPTION: נחיר 0.4 מ״מ, רוחב קו 0.42, פתח מינימלי 0.8, חומר מינימלי 0.84, ומשטח הדפסה 256 מ״מ.</p>
+<ol>
+<li><b>פתחים:</b> <span class="m">\text{holes}=\mathrm{parts}(\square\setminus G)</span>. לכל פתח מחשבים קוטר חסום (סעיף 3.9), ומדרגים: <span class="m">w&lt;0.4</span> UNSUPPORTED, <span class="m">w&lt;0.8</span> RISK. פתח שכולו צר הוא <code>opening_may_close</code>. אחרת בודקים את השאריות של פתיחה ב־0.8 (<code>narrow_slot_or_gap</code>). אם הפתיחה מפצלת את הפתח לכמה חלקים, הממצא הוא <code>narrow_neck_in_opening</code>.</li>
+<li><b>חומר דק:</b> אותו מבחן על <span class="m">G\setminus B</span>, עם הספים 0.42 ו־0.84 (<code>thin_material</code>).</li>
+<li><b>הסתרה:</b> מחשבים את האיחוד של כל הלוחות שלפני הלוח הנבדק. ממצא שכל השטח שלו מוסתר מאחוריהם יורד ל־INFO, כי "it cannot change the front view".</li>
+<li><b>גובה ונפח בנייה:</b> בודקים אם גובה הלוח הוא מספר שלם של שכבות הדפסה (INFO אם לא), ואם החלק נכנס במשטח ההדפסה, בשתי האוריינטציות (UNSUPPORTED אם לא).</li>
+</ol>
+<figure><img class="w100" src="fig/sailx_map_crop.png"><figcaption>איור 8.4: מפת הדפסה (<code>printability_maps</code>) של הלוח הקדמי, בצבע הים, במפרשית שתוכננה ישירות (חיתוך של שורות 400–500, הגדלה פי 2). בכתום, משמאל: RISK, חריץ ברוחב 2 פיקסלים (0.775 מ״מ). באדום, מימין: UNSUPPORTED, חריץ ברוחב פיקסל אחד (0.388 מ״מ).</figcaption></figure>
+<p><span class="tag obs">OBSERVED</span> במפרשית, כשהיא מתוכננת ישירות מהפלטה המדויקת, הסטטוס הוא UNSUPPORTED_FEATURES. החריץ ברוחב פיקסל אחד נמדד 0.388 מ״מ ומדורג UNSUPPORTED, והחריץ ברוחב 2 פיקסלים נמדד 0.775 מ״מ ומדורג RISK. שני הערכים נמוכים מעט מהערכים הנומינליים, 0.39 ו־0.78, בגלל דיוק החיפוש הבינארי. בהצעה המלאה, שעוברת intake, החריצים נמחקים כבר ב־intake (פרק 4), והסטטוס יוצא NO_RISKS_FOUND. זה "נקי" רק כי הפרטים אבדו.</p>
+
+<h2>פרויקט Bambu Studio עם כמה משטחים (3MF)</h2>
+<p>D-V3-033: פרויקט אחד, ובו משטח (plate) לכל לוח, לפי סדר ההרכבה. הגאומטריה מוזזת בלבד, בלי סיבוב ובלי שינוי קנה מידה. הצד האחורי של הלוח על המשטח, ושפה אם יש, למעלה. האלגוריתמים כאן פשוטים:</p>
+<ul>
+<li><b>רשת המשטחים:</b> מספר העמודות הוא <span class="m">\lceil\sqrt n\rfloor</span>, כלומר עיגול של השורש, ואם השורש גדול מהעיגול מוסיפים 1. המשטחים מרווחים ב־120% של רוחב המשטח (<span class="ref" data-sym="def plate_columns">src/layerforge_l1/core/bambu3mf.py:263</span>). זה משחזר את הפריסה של Bambu Studio, ודוח ה־slice של ה־CLI שלו מאשר זאת.</li>
+<li><b>מיקום על המשטח:</b> חיפוש על רשת של 0.5 מ״מ, ממוין לפי המרחק מ"המיקום המועדף" של המדפסת. הנקודה הראשונה שבה טביעת הרגל נכנסת לשטח ההדפסה ולא נוגעת באזורים האסורים (בתוספת מרווח של 1 מ״מ) נבחרת (<span class="ref" data-sym="def place_on_bed">src/layerforge_l1/core/bambu3mf.py:277</span>). אם אין נקודה כזו, הפרויקט לא נכתב.</li>
+<li><b>צבעים:</b> לכל צבע ייחודי של לוח יש חריץ חוט וירטואלי (Generic PLA) עם ה־HEX המדויק. אין מיפוי AMS, וכל משטח משתמש בחוט אחד בלבד.</li>
+</ul>
+<p><span class="tag doc">DOCUMENTED</span> כש־Bambu Studio מותקן, הפרויקט נטען ונפרס לשכבות (slice) ב־CLI שלו, והתוצאה מושווית לתוכנית משטח אחר משטח. רק אז הוא מסומן <code>BAMBU_STUDIO_CLI_VERIFIED</code>. בלי Bambu Studio הסימון הוא <code>EXPERIMENTAL_NOT_OPENED_IN_BAMBU_STUDIO</code>. הגדרות המדפסת "מושטחות" מהפרופילים שמותקנים במחשב, ושום נתון של Bambu לא נשמר במאגר.</p>
+
+<h2>ארבע רמות של "תקין"</h2>
+<table class="t">
+<tr><th style="width:20%">רמה</th><th>מה היא מבטיחה</th><th>מה בודק אותה</th><th>מצב הראיות</th></tr>
+<tr><td>מסכה תקינה מתמטית</td><td>שחזור מדויק, קשירות 4, אין ליבה יתומה ב־<span class="m">k</span>, היקף שלם</td><td><code>validate_stack</code></td><td>נבדק בכל הרצה</td></tr>
+<tr><td>מוצק CAD תקין</td><td>מוצק B-rep אחד, STL אטום, נפח נכון, ומה שנקרא מחדש שווה למסכה</td><td><code>export_stack</code>, <code>revalidate_cad</code></td><td>נבדק בכל ערכה</td></tr>
+<tr><td>slicer מקבל את המודל</td><td>Bambu Studio טוען ופורס, החוט לכל משטח נכון, 0 החלפות חוט</td><td><code>slice_check</code> (ב־CLI)</td><td>נבדק על המפרשית, 4 מדפסות (D-V3-033)</td></tr>
+<tr><td>הדפסה פיזית מצליחה</td><td>פתחים לא נסגרו, חומר דק לא נשבר, הלוחות מתיישרים</td><td>רק הדפסה אמיתית</td><td><b>NOT VERIFIED</b> (L-G10 PENDING)</td></tr>
+</table>
+<div class="box gap"><span class="tag gap">LIMITATION</span> הספים של FDM הם הנחות כלליות ולא מכוילים. פריסה ב־slicer לא מוכיחה שההדפסה תצליח. גם הערכת ה־FDM לא בודקת הכול: היא לא מודדת את רוחב הצוואר ב־<code>narrow_neck_in_opening</code>, והיא לא בודקת התכווצות, עיוות (warping) או הידבקות של השכבה הראשונה.</div>
+
+<h2>שינוי גודל פיזי: חיזוי מול מדידה</h2>
+<p>כל הספים מוגדרים במ״מ, ולכן נשאלת השאלה: מה יקרה אם נגדיל את הלוח? <code>resize.issue_requirements</code> מחשבת לכל ממצא את פקטור הגדילה הדרוש (<span class="ref" data-sym="def _factor">src/layerforge_l1/core/resize.py:61</span>):</p>
+<div class="mb">f=\frac{\theta}{w-\tfrac12 h}</div>
+<p>כאן <span class="m">\theta</span> הוא הסף, <span class="m">w</span> הרוחב הנמדד, ו־<span class="m">h</span> גודל פיקסל. חצי פיקסל מופחת כי זה אי־הוודאות של מדידה על רשת. <span class="tag obs">OBSERVED</span> (D-V3-037): בזוג, הגדלה מ־150 ל־198 מ״מ <b>נחזתה</b> להשאיר 0 ממצאי UNSUPPORTED, ו<b>נמדדו</b> 7. הסיבה: ה־intake בגודל החדש שמר את השפתיים האדומות, ונוצרו סביבן חריצים חדשים. במפרשית, הגדלה מ־60 ל־72 מ״מ נחזתה ל־0 ממצאי RISK, ונמדדו 2. לכן הממשק מציג את החיזוי בתווית "estimate, not a result", ואת המדידה אחרי התכנון מחדש לצדו.</p>

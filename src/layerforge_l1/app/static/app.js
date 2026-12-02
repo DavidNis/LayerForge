@@ -25,7 +25,12 @@ const ui = {
   bambuPrinter: null,  // Bambu printer preset for that project
   confirmDelete: null, // kit id whose inline delete confirmation is shown
   kitNotice: null,     // result of the last kit delete / open-folder action
-  kitBuildOpen: false, // kit creation form shown via "+ New Print Kit" (always shown before the first kit)
+  kitPrinter: null,     // Export: the chosen printer preset ("" = other printer); remembered in this browser
+  kitRowsOpen: {},      // Export: earlier kits whose details are shown
+  downloadMenu: null,   // Export: the kit whose download menu is open
+  pendingDownload: null, // Export: {kit, format} to download once its layer STEP files are made
+  renaming: null,       // project header: {value, error, saving, selected} while the name is edited
+  reimport: null,       // Import of an open project: {project, values, confirm, note} (the form keeps its values)
   detailChoices: {},   // intake detail id -> {action, color} chosen but not yet re-run
   cleanupChoice: null, // speckle cleanup on/off chosen but not yet re-run (null: as planned)
   widenChoice: null, // cutout widening when the review starts (null: the project setting)
@@ -38,6 +43,8 @@ const ui = {
   confirmProject: null, // project name whose inline delete confirmation is shown
   projectNotice: null,  // result of the last project deletion (shown on the project list)
   planLater: false,     // import: stop after intake so artwork colors can be edited before planning
+  importSize: { outer: "225", scale: "2" },              // import form: sheet size and grid scale as typed
+  importGeom: { key: null, geom: null, pending: null, seq: 0, timer: null },  // the planner's geometry for that size (server)
   art: freshArt(),      // artwork recolor panel (flat-color target, not a sheet)
   fit: freshFit(),      // Fit artwork to canvas card (inside the Artwork editor)
   tips: freshTips(),    // Simplify tiny tips suggestion (inside the Artwork editor)
@@ -49,6 +56,8 @@ const ui = {
   issuesDirty: true,    // the shown issues may be older than the state: reload (keeping them shown meanwhile)
   artSpace: false,      // Space held: a left drag on a zoomable image pans
   editView: { zoom: null, pan: [0, 0], panning: null },  // Review Layers canvas zoom (viewport only)
+  frame: { on: false, values: null, plan: null, planError: null, planning: false, seq: 0, timer: null },  // display frame
+  viewers: {},          // 3D assembly views: id -> camera, cut-away, slide-out and the loaded meshes
 };
 
 // Artwork editor: selected regions, a chosen color, the pending Line / Curve / Close gap (with the
@@ -58,15 +67,16 @@ function freshArt() {
   return { mode: "select", box: null, drag: null, regions: [], selection: null, preview: null, color: null, source: null,
            sampled: null, zoom: null, pan: [0, 0], panning: null,
            width: 1.2, stroke: null, gap: null, draw: null, handle: null, prevMode: null,
-           last: null, confirmDiscard: false, recovered: false, focus: null };
+           last: null, confirmDiscard: false, recovered: false, focus: null,
+           move: null, moveFill: null, moveDrag: null, scale: null, scaleDrag: null, scaleLock: true };
 }
 
 const unsavedArt = () => ui.state?.artwork?.unsaved?.count || 0;
 
 const TABS = [
+  ["import", "Import"],
   ["proposal", "Import & proposal"],
   ["review", "Review layers"],
-  ["printability", "Printability"],
   ["kit", "Print kit"],
 ];
 
@@ -75,8 +85,8 @@ const PROCESS_FIELDS = [
   ["line_width_mm", "Line width (mm)"],
   ["layer_height_mm", "Layer height (mm)"],
   ["first_layer_height_mm", "First layer (mm)"],
-  ["min_opening_mm", "Min opening (mm)"],
-  ["min_positive_feature_mm", "Min material width (mm)"],
+  ["min_opening_mm", "Narrowest printable gap (mm)"],
+  ["min_positive_feature_mm", "Thinnest printable wall (mm)"],
   ["bed_x_mm", "Bed X (mm)"],
   ["bed_y_mm", "Bed Y (mm)"],
   ["max_z_mm", "Max Z (mm)"],
@@ -225,6 +235,8 @@ function pollJob(job, label) {
 function afterJob(job) {
   ui.switchNotice = null;
   if (job.status !== "done") { ui.inspPendingEdit = null; return; }
+  ui.frame.plan = null;  // the layers may have changed: size the frame again
+  if (job.kind === "frame_preview") setTab("kit");
   if (job.kind === "start_review" && job.result?.previous_candidate && job.result.previous_candidate !== job.result.candidate) {
     ui.switchNotice = { candidate: job.result.candidate, previous: job.result.previous_candidate, saved: Boolean(job.result.previous_review_saved) };
   }
@@ -244,8 +256,21 @@ function afterJob(job) {
     setTab(ui.state.draft ? "review" : "proposal");
     ui.art = freshArt(); ui.fit = freshFit(); ui.tips = freshTips(); ui.pending = null; ui.resizeApproved = {}; ui.resizeSize = null; ui.upscaleApproved = {};
   }
-  if (job.kind === "kit") { setTab("kit"); ui.kitBuildOpen = false; }
-  if (job.kind === "printability") setTab("printability");
+  if (job.kind === "kit") { setTab("kit"); ui.sections["kit-build"] = false; }
+  if (job.kind === "reimport") {  // the new plan (or the prepared artwork) is on Plan; the form starts again from it
+    setTab("proposal");
+    ui.reimport = null; ui.upload = null;
+    ui.art = freshArt(); ui.fit = freshFit(); ui.tips = freshTips(); ui.issues = null; ui.insp = freshInsp();
+  }
+  if (job.kind === "kit_step") {  // the requested download starts once its STEP files are made and checked
+    setTab("kit");
+    const want = ui.pendingDownload;
+    ui.pendingDownload = null;
+    const kit = want && (ui.state.kits || []).find((k) => k.id === want.kit);
+    const format = kit && kitFormats(kit).find((f) => f.id === want.format && !f.prepare);
+    if (format) setTimeout(() => location.assign(format.url), 0);
+  }
+  if (job.kind === "printability") { setTab("review"); ui.sections.issues = true; }
 }
 
 function jobLabel(job) {
@@ -267,6 +292,8 @@ function jobLabel(job) {
     verify: "Verifying save/reload (replaying the edit log)",
     printability: "Checking printability",
     kit: "Building the print kit (exporting and checking every file)",
+    kit_step: "Making the layer STEP files (checked like the kit's own)",
+    frame_preview: "Building the frame and the 3D assembly view",
   }[job.kind] || job.kind;
 }
 
@@ -278,7 +305,7 @@ function setTab(tab) {
 
 function leaveArtworkOk() {
   const n = unsavedArt();
-  return !n || confirm(`${n} unsaved artwork change${n === 1 ? "" : "s"} in ${ui.name}. They are kept with the project and shown again when you come back. Leave this project anyway?`);
+  return !n || confirm(`${n} unsaved artwork change${n === 1 ? "" : "s"} in ${projectShown(ui.name)}. They are kept with the project and shown again when you come back. Leave this project anyway?`);
 }
 
 async function route() {
@@ -316,7 +343,11 @@ async function route() {
     ui.name = null;
     ui.state = null;
   }
-  ui.tab = TABS.some(([t]) => t === tab) ? tab : defaultTab();
+  // The former Printability page (bookmarks): its check and results are in Review layers -> Issues.
+  if (tab === "printability") { ui.sections.issues = true; history.replaceState(null, "", `#/${encodeURIComponent(ui.name)}/review`); }
+  ui.tab = tab === "printability" ? "review" : TABS.some(([t]) => t === tab) ? tab : defaultTab();
+  if (name !== ui.renaming?.project) ui.renaming = null;
+  if (name !== ui.reimport?.project) ui.reimport = null;
   render();
 }
 
@@ -342,7 +373,7 @@ function render() {
   }
   root.innerHTML = `
     <div class="project-head">
-      <div><h1>${esc(ui.state.name)}</h1>
+      <div>${projectTitle()}
         <p class="muted small">${esc(ui.state.record.source.original_name)} · ${esc(ui.state.resize?.sheet_size_mm ? sizeLabel(ui.state.resize.sheet_size_mm) : `${ui.state.record.proposal_settings.outer_mm} mm`)} sheet · scale ${esc(ui.state.upscale?.scale ?? ui.state.record.proposal_settings.scale)} ${infoTip(`Source image sha256 ${ui.state.record.source.sha256}. The imported image is never changed.`)}</p>
       </div>
       ${ui.confirmProject === ui.state.name ? "" : `<button class="small ghost danger" data-action="delete-project-ask" data-project="${esc(ui.state.name)}" data-testid="project-delete" ${busy() ? 'disabled title="Wait for the running job to finish"' : ""}>Delete project…</button>`}
@@ -357,11 +388,18 @@ function render() {
     bindCanvas();
     drawOverlay();
   }
+  if (ui.tab === "import") bindImport();
   bindArtwork();
   bindFit();
   bindInspector();
   restoreArtFocus(focusKey);
   keepArtAnchor(anchor);
+  bindFrameViewers();
+  const field = $("#rename-input");
+  if (field && ui.renaming && !ui.renaming.saving) {
+    field.focus();
+    if (!ui.renaming.selected) { field.select(); ui.renaming.selected = true; }
+  }
 }
 
 // The Artwork editor's canvas keeps its place on screen when content above it changes height (the Issues
@@ -387,6 +425,40 @@ function keepArtAnchor(anchor) {
   if (top !== undefined && Math.abs(top - anchor.top) >= 1) window.scrollBy(0, top - anchor.top);
 }
 
+// The name shown for a project (``display.json``); ``name`` is its id (folder, URLs, files) and never changes.
+const shownName = (p) => p?.display_name || p?.name || "";
+const projectShown = (id) => shownName(ui.projects.find((p) => p.name === id)) || (ui.state?.name === id ? shownName(ui.state) : id);
+
+function projectTitle() {
+  const r = ui.renaming;
+  if (!r) {
+    return `<h1 class="project-title"><span data-testid="project-title">${esc(shownName(ui.state))}</span>
+      <button class="icon-btn ghost tip" data-action="rename-start" data-testid="project-rename" aria-label="Rename project" data-tip="Rename (only the name shown; files and print kits stay as they are)">${ICON.pencil}</button></h1>`;
+  }
+  return `<div class="project-rename" data-testid="project-rename-form">
+    <input id="rename-input" type="text" maxlength="120" value="${esc(r.value)}" aria-label="Project name" data-testid="project-rename-input" ${r.saving ? "disabled" : ""}>
+    <button class="icon-btn" data-action="rename-save" data-testid="project-rename-save" aria-label="Save name" title="Save (Enter)" ${r.saving ? "disabled" : ""}>${ICON.check}</button>
+    <button class="icon-btn" data-action="rename-cancel" data-testid="project-rename-cancel" aria-label="Cancel" title="Cancel (Esc)">${ICON.close}</button>
+    ${r.error ? `<span class="small no" role="alert" data-testid="project-rename-error">${esc(r.error)}</span>` : ""}
+  </div>`;
+}
+
+async function saveRename() {
+  const r = ui.renaming;
+  if (!r || r.saving) return;
+  if (!r.value.trim()) { r.error = "Enter a name."; render(); return; }
+  r.saving = true; r.error = null; render();
+  try {
+    const out = await api("POST", `/api/projects/${encodeURIComponent(ui.name)}/display-name`, { display_name: r.value });
+    ui.state.display_name = out.display_name;
+    ui.renaming = null;
+    await loadProjects();
+  } catch (err) {
+    if (ui.renaming) { ui.renaming.saving = false; ui.renaming.error = `Not saved: ${err.message}`; }
+  }
+  render();
+}
+
 // The workflow as one stepper: Import -> Edit artwork -> Plan -> Review layers -> (Check printability)
 // -> Export.  Each step opens the tab where it happens (tab ids unchanged) and shows its state.
 const STEP_MARK = { done: "✓", warn: "!", bad: "✕" };
@@ -399,22 +471,18 @@ function workflowSteps() {
   const edits = a?.edits?.length || 0;
   const selected = p?.candidates?.find((c) => c.name === p.selected);
   const plan = !p ? ["todo", busy() ? "Running…" : "Not run"]
-    : p.status === "PROPOSAL_READY_FOR_REVIEW" ? ["done", selected ? `${selected.sheet_count} sheets` : "Ready"]
+    : p.status === "PROPOSAL_READY_FOR_REVIEW" ? ["done", selected ? `${selected.sheet_count} layers` : "Ready"]
     : p.status === "ARTWORK_READY_NOT_PLANNED" ? ["todo", "Not planned yet"] : ["warn", "Needs decision"];
   const art = unsavedArt() ? ["warn", `${unsavedArt()} unsaved`]
     : a?.differs_from_planned || (edits && !a.planned) ? ["warn", `${edits} change${edits === 1 ? "" : "s"} not planned`]
     : edits ? ["todo", `${edits} change${edits === 1 ? "" : "s"}`] : ["todo", "Optional"];
   const review = !d ? ["todo", "Not started"] : d.status.printable ? ["done", `${d.sheets.length} layers`] : ["bad", "Invalid draft"];
-  const est = s.printability;
-  const check = !est ? ["todo", "Optional"] : est.stale ? ["todo", "Out of date"]
-    : est.status === "NO_RISKS_FOUND" ? ["done", "No risks"] : est.status === "RISKS_REPORTED" ? ["warn", "Risks"] : ["bad", "Unsupported"];
   const exp = !kit ? ["todo", "No kit yet"] : kit.stale ? ["warn", "Kit out of date"] : kit.status.cad === "CAD_VALID" ? ["done", "Kit ready"] : ["bad", "CAD problem"];
   return [
-    { key: "import", label: "Import", state: ["done", "Image"], tab: null },
+    { key: "import", label: "Import", state: ["done", "Image"], tab: "import" },
     { key: "artwork", label: "Edit artwork", state: art, tab: d ? "review" : "proposal", focus: "artwork" },
     { key: "plan", label: "Plan", state: plan, tab: "proposal" },
     { key: "review", label: "Review layers", state: review, tab: "review" },
-    { key: "printability", label: "Check printability", state: check, tab: "printability", minor: true },
     { key: "kit", label: "Export", state: exp, tab: "kit" },
   ];
 }
@@ -423,7 +491,7 @@ function workflowNav() {
   const steps = workflowSteps();
   const notPlanned = ui.state.proposal?.status === "ARTWORK_READY_NOT_PLANNED";
   const current = ui.tab === "proposal" && notPlanned ? "artwork"
-    : { proposal: "plan", review: "review", printability: "printability", kit: "kit" }[ui.tab];
+    : { import: "import", proposal: "plan", review: "review", kit: "kit" }[ui.tab];
   return `<nav class="workflow" role="tablist" aria-label="Workflow">${steps.map((st, i) => {
     const [state, sub] = st.state;
     const mark = STEP_MARK[state] || String(i + 1);
@@ -437,12 +505,12 @@ function workflowNav() {
 }
 
 function tabEnabled(id) {
-  return id === "proposal" || Boolean(ui.state.draft);
+  return id === "import" || id === "proposal" || Boolean(ui.state.draft);
 }
 
 function tabBody() {
+  if (ui.tab === "import") return importView(true);
   if (ui.tab === "review" && ui.state.draft) return reviewView();
-  if (ui.tab === "printability" && ui.state.draft) return printabilityView();
   if (ui.tab === "kit" && ui.state.draft) return kitView();
   return proposalView();
 }
@@ -450,7 +518,7 @@ function tabBody() {
 function renderProjectSelect() {
   const select = $("#project-select");
   const options = ['<option value="">Open project…</option>'].concat(
-    ui.projects.map((p) => `<option value="${esc(p.name)}" ${p.name === ui.name ? "selected" : ""}>${esc(p.name)} · ${esc(stageText(p.stage))}</option>`));
+    ui.projects.map((p) => `<option value="${esc(p.name)}" ${p.name === ui.name ? "selected" : ""}>${esc(shownName(p))} · ${esc(stageText(p.stage))}</option>`));
   select.innerHTML = options.join("");
   $("#footer").innerHTML = ui.info ? `LayerForge ${esc(ui.info.version)} · workspace <code>${esc(ui.info.workspace)}</code> · local only` : "";
 }
@@ -484,7 +552,7 @@ function planNextAction(p, sel, reviewing) {
   return reviewing
     ? `<div class="next-action" data-testid="plan-next"><a class="button primary large" href="#/${encodeURIComponent(ui.name)}/review" data-action="tab" data-tab="review" data-testid="plan-next-button">Continue to Review layers →</a>
         ${editArtworkButton()}
-        <span class="small muted">Reviewing <strong title="${esc(reviewing)}">${esc(candLabel(reviewing))}</strong> · <a href="#" data-action="tab" data-tab="proposal" data-focus="candidates" data-testid="to-candidates">compare or switch candidates</a></span></div>`
+        <span class="small muted">Reviewing <strong title="${esc(reviewing)}">${esc(candLabel(reviewing))}</strong></span></div>`
     : `<div class="next-action" data-testid="plan-next"><button class="primary large" data-action="start-review" data-candidate="${esc(sel.name)}" data-testid="plan-next-button" ${dis}>Review this candidate</button>
         ${editArtworkButton()}${widenChoiceBox()}</div>`;
 }
@@ -565,7 +633,7 @@ function statusStrip() {
   // Shown once there is something to report: a review exists, or the artwork needs attention.  On Export the
   // current kit's own cards say the same, so the strip only stays there for a warning.
   const warning = geo[0] === "warn" || geo[0] === "bad";
-  if (ui.tab === "kit" || (!warning && !draft)) return "";
+  if (ui.tab === "kit" || !warning) return "";
   return `<div class="status-strip" data-testid="status-strip">
     ${statusCard("Layers", geo, "status-geometry")}
     ${statusCard("Printability (estimate)", fdm, "status-fdm")}
@@ -586,39 +654,70 @@ function fdmLabel(status) {
 }
 
 // ------------------------------------------------------------------------------ import
-function importView() {
+// The Import form: a new project, or (``project``) the image and settings of the open project, pre-filled from it.
+function ensureReimport() {
+  if (ui.reimport?.project === ui.name) return ui.reimport;
+  const v = ui.state.import_settings;
+  const str = (x) => (x == null ? "" : String(+Number(x).toFixed(4)));
+  ui.reimport = { project: ui.name, confirm: null, note: null, rect: v.outer_height_mm != null,
+    values: { outer_mm: str(v.outer_mm), outer_height_mm: str(v.outer_height_mm), scale: String(v.scale), thickness_mm: str(v.thickness_mm),
+      max_colors: String(v.max_colors), material_width_mm: str(v.material_width_mm), cutout_width_mm: str(v.cutout_width_mm) } };
+  ui.reimport.initial = { ...ui.reimport.values };
+  ui.importSize = { outer: ui.reimport.values.outer_mm, scale: ui.reimport.values.scale, height: ui.reimport.rect ? ui.reimport.values.outer_height_mm : "" };
+  ui.upload = null;
+  return ui.reimport;
+}
+
+function importView(project = false) {
   const scales = ui.info?.scales || [1, 2, 4];
+  const r = project ? ensureReimport() : null;
+  if (!project && ui.importSize.height) ui.importSize = { ...ui.importSize, height: "" };  // a new project is square
+  const val = (key, fallback) => esc(r ? r.values[key] : fallback);
+  const size = r && r.rect
+    ? `<label class="field"><span>Width (mm)</span><input id="f-outer" type="number" value="${val("outer_mm")}" min="50" step="1" data-testid="import-sheet-size"></label>
+       <label class="field"><span>Height (mm)</span><input id="f-height" type="number" value="${val("outer_height_mm")}" min="50" step="1" data-testid="import-sheet-height"></label>`
+    : `<label class="field"><span>Sheet size (mm)</span><input id="f-outer" type="number" value="${r ? val("outer_mm") : esc(ui.importSize.outer)}" min="50" step="1" data-testid="import-sheet-size"></label>`;
+  const band = `<p class="small muted import-band-line"><span id="import-band" data-testid="import-band" data-measured="${esc(importMeasured())}">${esc(importBandText())}</span>
+    ${infoTip("The artwork fills the sheet inside a solid border band. The band's width follows the sheet size and the detail.")}</p>`;
+  const planLater = `<label class="check small"><input type="checkbox" id="f-plan-later" data-testid="plan-later" ${ui.planLater ? "checked" : ""}> Edit artwork colors before planning ${infoTip("Prepares the flat-color artwork only. You plan the layers when you choose.")}</label>`;
+  const advanced = `<details class="section subtle" data-section="import-settings" data-testid="import-advanced" ${openAttr("import-settings")}>
+        <summary><h4 style="margin:0">Advanced settings</h4><span class="small muted">detail, thickness, colors, planning limits</span></summary>
+        <div class="section-body">
+      <div class="form-grid">
+        <label class="field"><span>Detail (grid scale)</span><select id="f-scale">${scales.map((s) => `<option value="${s}" ${String(s) === (r ? r.values.scale : ui.importSize.scale) ? "selected" : ""}>${s} · ${s === 1 ? "coarse, fast" : s === 4 ? "fine, slow (minutes, much memory)" : "standard"} (${(0.390625 / s).toFixed(3)} mm/px)</option>`).join("")}</select></label>
+        <label class="field"><span>Layer thickness (mm)</span><input id="f-thick" type="number" value="${val("thickness_mm", "1.6")}" min="0.2" step="0.2"></label>
+        <label class="field"><span>Max colors</span><input id="f-colors" type="number" value="${val("max_colors", "12")}" min="2" max="32"></label>
+        <label class="field"><span>Min. material width (mm) ${infoTip("The planner's limit for the narrowest solid material (Plan → Planning limits), not a printer setting.")}</span><input id="f-material" type="number" value="${val("material_width_mm", "1.2")}" min="0" step="0.01" data-testid="import-material-width"></label>
+        <label class="field"><span>Min. cutout width (mm) ${infoTip("The planner's limit for the narrowest opening (Plan → Planning limits), not a printer setting.")}</span><input id="f-cutout" type="number" value="${val("cutout_width_mm", "0.8")}" min="0" step="0.01" data-testid="import-cutout-width"></label>
+      </div>
+        </div>
+      </details>`;
+  if (project) return reimportView(r, size, band, planLater, advanced);
+  const zone = ui.upload
+    ? `<strong>${esc(ui.upload.name)}</strong> <span class="muted">(${(ui.upload.size / 1024).toFixed(0)} KB)</span><img id="upload-preview" alt="selected image">`
+    : "<strong>Drop an image here</strong><br><span class=\"muted\">or click to choose a file</span>";
   return `<div class="grid2">
     <div class="panel stack">
       <h1>New project</h1>
       <p class="muted">Import a flat-color PNG or JPEG. ${infoTip("LayerForge prepares the flat-color artwork, plans physical layer sheets automatically, then you review, edit and export a print kit.")}</p>
-      <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Choose an image">
-        ${ui.upload ? `<strong>${esc(ui.upload.name)}</strong> <span class="muted">(${(ui.upload.size / 1024).toFixed(0)} KB)</span><img id="upload-preview" alt="selected image">` : "<strong>Drop an image here</strong><br><span class=\"muted\">or click to choose a file</span>"}
-        <input type="file" id="file-input" accept=".png,.jpg,.jpeg,.jfif,.jpe,image/png,image/jpeg" hidden>
+      <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Choose an image" data-testid="import-dropzone">
+        ${zone}
+        <input type="file" id="file-input" accept=".png,.jpg,.jpeg,.jfif,.jpe,image/png,image/jpeg" hidden data-testid="import-file">
       </div>
-      <label class="field"><span>Project name</span><input id="f-name" placeholder="from file name"></label>
-      <label class="check small"><input type="checkbox" id="f-plan-later" data-testid="plan-later" ${ui.planLater ? "checked" : ""}> Edit artwork colors before planning ${infoTip("Prepares the flat-color artwork only. You plan the sheets when you choose.")}</label>
-      <details class="section subtle" data-section="import-settings" ${openAttr("import-settings")}>
-        <summary><h4 style="margin:0">Settings</h4><span class="small muted">sheet size, thickness, detail, colors</span></summary>
-        <div class="section-body">
-      <div class="form-grid">
-        <label class="field"><span>Detail (grid scale)</span><select id="f-scale">${scales.map((s) => `<option value="${s}" ${s === 2 ? "selected" : ""}>${s} · ${s === 1 ? "coarse, fast" : s === 4 ? "fine, slow" : "standard"} (${(0.390625 / s).toFixed(3)} mm/px)</option>`).join("")}</select></label>
-        <label class="field"><span>Sheet size (mm)</span><input id="f-outer" type="number" value="225" min="50" step="1"></label>
-        <label class="field"><span>Sheet thickness (mm)</span><input id="f-thick" type="number" value="1.6" min="0.2" step="0.2"></label>
-        <label class="field"><span>Max colors</span><input id="f-colors" type="number" value="12" min="2" max="32"></label>
-        <label class="field"><span>Min material width (mm)</span><input id="f-material" type="number" value="1.2" min="0" step="0.01" data-testid="import-material-width"></label>
-        <label class="field"><span>Min cutout width (mm)</span><input id="f-cutout" type="number" value="0.8" min="0" step="0.01" data-testid="import-cutout-width"></label>
+      <div class="form-grid import-main">
+        <label class="field"><span>Project name</span><input id="f-name" placeholder="from file name"></label>
+        ${size}
       </div>
-      <p class="small muted">The artwork fills the sheet minus a 12.5 mm border. Fine detail (4) can take many minutes and much memory.</p>
-        </div>
-      </details>
-      <div class="row"><button class="primary" data-action="create" ${ui.upload && !busy() ? "" : "disabled"}>${ui.planLater ? "Import and prepare artwork" : "Import and plan layers"}</button></div>
+      ${band}
+      ${planLater}
+      ${advanced}
+      <div class="row"><button class="primary" data-action="create" ${ui.upload && !busy() ? "" : "disabled"}>${importLabel()}</button></div>
     </div>
     <div class="panel stack">
       <h2>Projects</h2>
       ${projectNotice()}
       ${ui.projects.length ? `<table><thead><tr><th>Name</th><th>Stage</th><th>Created</th><th></th></tr></thead><tbody>${ui.projects.map((p) => `
-        <tr data-testid="project-row" data-project="${esc(p.name)}"><td><a href="#/${encodeURIComponent(p.name)}">${esc(p.name)}</a></td><td>${esc(stageText(p.stage))}</td><td class="small muted">${esc(localTime(p.created_utc))}</td>
+        <tr data-testid="project-row" data-project="${esc(p.name)}"><td><a href="#/${encodeURIComponent(p.name)}" data-testid="project-link">${esc(shownName(p))}</a></td><td>${esc(stageText(p.stage))}</td><td class="small muted">${esc(localTime(p.created_utc))}</td>
           <td>${ui.confirmProject === p.name ? "" : `<button class="small ghost danger" data-action="delete-project-ask" data-project="${esc(p.name)}" data-testid="project-delete">Delete…</button>`}</td></tr>
         ${ui.confirmProject === p.name ? `<tr><td colspan="4">${projectDeleteConfirm(p.name)}</td></tr>` : ""}`).join("")}</tbody></table>`
         : '<p class="muted">No projects yet.</p>'}
@@ -627,6 +726,148 @@ function importView() {
   </div>`;
 }
 
+// The open project's Import form: a compact image row (thumbnail, name, Replace; a file can be dropped anywhere on
+// it), the sheet size, the folded technical settings, then Cancel (back to the project, nothing changed) and one
+// action that says what applying does (disabled while nothing differs from the project).
+function reimportView(r, size, band, planLater, advanced) {
+  const current = ui.state.record.source;
+  const kb = (f) => `${(f.size / 1024).toFixed(0)} KB`;
+  const image = ui.upload
+    ? `<img class="import-thumb old" src="${esc(ui.state.source_url)}" alt="current image" title="${esc(current.original_name)}">
+       <span class="import-arrow" aria-hidden="true">→</span>
+       <img class="import-thumb" id="upload-preview" alt="new image">
+       <div class="import-meta"><strong title="${esc(ui.upload.name)}">${esc(ui.upload.name)}</strong>
+         <span class="small muted">New image · ${kb(ui.upload)} · replaces ${esc(current.original_name)}</span></div>
+       <div class="import-actions"><button class="small" id="replace-image" data-testid="reimport-replace">Choose another…</button>
+         <button class="small ghost" data-action="reimport-keep-image" data-testid="reimport-keep-image">Keep current image</button></div>`
+    : `<img class="import-thumb import-current" src="${esc(ui.state.source_url)}" alt="current image">
+       <div class="import-meta"><strong title="${esc(current.original_name)}">${esc(current.original_name)}</strong>
+         <span class="small muted">Current image · or drop a new one here</span></div>
+       <div class="import-actions"><button class="small" id="replace-image" data-testid="reimport-replace">Replace image…</button></div>`;
+  return `<div class="reimport-wrap">
+    <div class="panel reimport" data-testid="reimport-form">
+      <div class="reimport-head"><h2>Import</h2>${infoTip("Change the image or the settings of this project. Its name, print kits, accepted plan and earlier images are kept. Artwork edits are kept when the change keeps their pixels; you are asked before anything else is discarded.")}</div>
+      <section class="import-group">
+        <h4>Image</h4>
+        <div class="import-image${ui.upload ? " replaced" : ""}" id="dropzone" data-compact="1" data-testid="import-dropzone">
+          ${image}
+          <input type="file" id="file-input" accept=".png,.jpg,.jpeg,.jfif,.jpe,image/png,image/jpeg" hidden data-testid="import-file">
+        </div>
+      </section>
+      <section class="import-group">
+        <h4>Sheet</h4>
+        <div class="row import-size">${size}</div>
+        ${band}
+      </section>
+      ${advanced}
+      ${reimportConfirm(r)}
+      <div class="reimport-actions">
+        ${planLater}
+        <div class="row"><button data-action="reimport-back" data-testid="reimport-back">Cancel</button>
+          <button class="primary" data-action="reimport" data-testid="reimport-apply" ${busy() || r.confirm || !reimportChanged(r) ? "disabled" : ""}>${esc(reimportLabel(r))}</button></div>
+      </div>
+      ${r.note ? `<p class="small muted reimport-note" data-testid="reimport-note">${esc(r.note)}</p>` : ""}
+    </div>
+  </div>`;
+}
+
+// Whether the form differs from the project (a new image, or any setting): numbers compare by value ("1.60" = "1.6").
+function reimportChanged(r) {
+  if (ui.upload) return true;
+  const same = (a, b) => a === b || (String(a).trim() !== "" && String(b).trim() !== "" && Number(a) === Number(b));
+  return Object.keys(r.values).some((k) => (k !== "outer_height_mm" || r.rect) && !same(r.values[k], r.initial[k]));
+}
+
+function reimportLabel(r) {
+  if (!reimportChanged(r)) return "No changes to apply";
+  return `${ui.upload ? "Replace image" : "Apply"} and ${ui.planLater ? "prepare artwork" : "plan again"}`;
+}
+
+// After typing or toggling: the action's label and state follow without re-rendering the fields.
+function syncReimportAction() {
+  const button = $('[data-action="reimport"]');
+  const r = ui.reimport;
+  if (!button || !r) return;
+  button.textContent = reimportLabel(r);
+  button.disabled = busy() || !!r.confirm || !reimportChanged(r);
+}
+
+// What applying the Import form changes, kept and lost (from the server's check), before anything is changed.
+const IMPORT_LABELS = { outer_mm: "sheet width", outer_height_mm: "sheet height", scale: "detail", thickness_mm: "layer thickness",
+  max_colors: "max colors", material_width_mm: "minimum material width", cutout_width_mm: "minimum cutout width" };
+function reimportConfirm(r) {
+  const c = r.confirm;
+  if (!c) return "";
+  const item = (cls, text) => `<li class="${cls}">${text}</li>`;
+  const why = c.image_changed ? "they belong to the previous image" : "the new detail, colors or proportions change the artwork's pixels";
+  return `<div class="banner warn stack" data-testid="reimport-confirm" role="alertdialog" aria-label="Confirm the changes">
+    <strong>Apply these changes?</strong>
+    <ul class="small tight-list">
+      ${c.image_changed ? item("", `New image: <strong>${esc(ui.upload?.name || "")}</strong> (the current one stays in the project)`) : ""}
+      ${c.changed.length ? item("", `Changed: ${esc(c.changed.map((k) => IMPORT_LABELS[k] || k).join(", "))}`) : ""}
+      ${c.replaces_plan ? item(c.working_is_accepted ? "" : "no", c.working_is_accepted ? "Replaces the current plan (it is the accepted plan: Restore brings it back)"
+        : "Replaces the current plan; it is not the accepted plan and cannot be restored (Accept this plan first to keep it)") : ""}
+      ${c.artwork_edits_kept ? item("yes", `Keeps your ${c.artwork_edits_kept} artwork edit${c.artwork_edits_kept === 1 ? "" : "s"}`) : ""}
+      ${c.artwork_edits_lost ? item("no", `Discards ${c.artwork_edits_lost} artwork edit${c.artwork_edits_lost === 1 ? "" : "s"}: ${why}`) : ""}
+      ${c.review_edits_lost ? item("no", `Discards ${c.review_edits_lost} layer edit${c.review_edits_lost === 1 ? "" : "s"} in the review`) : ""}
+      ${c.saved_reviews_lost.length ? item("no", `Discards ${c.saved_reviews_lost.length} saved review${c.saved_reviews_lost.length === 1 ? "" : "s"} of other candidates`) : ""}
+      ${c.detail_choices_lost ? item("no", `Resets ${c.detail_choices_lost} intake detail choice${c.detail_choices_lost === 1 ? "" : "s"}`) : ""}
+      ${item("muted", `Kept: ${c.kits_kept} print kit${c.kits_kept === 1 ? "" : "s"}${c.accepted_plan ? ", the accepted plan" : ""}, the earlier images`)}
+    </ul>
+    <div class="row"><button class="primary" data-action="reimport-confirmed" data-testid="reimport-confirm-apply">Apply</button>
+      <button data-action="reimport-cancel" data-testid="reimport-confirm-cancel">Cancel</button></div>
+  </div>`;
+}
+
+function reimportSettings(r) {
+  const v = r.values;
+  const out = { outer_mm: v.outer_mm, scale: v.scale, thickness_mm: v.thickness_mm, max_colors: v.max_colors,
+    material_width_mm: v.material_width_mm, cutout_width_mm: v.cutout_width_mm };
+  if (r.rect) out.outer_height_mm = v.outer_height_mm;  // a square project stays square (no height sent)
+  return out;
+}
+
+async function reimportCheck() {
+  const r = ui.reimport;
+  if (!r || busy()) return;
+  r.note = null;
+  let sha = null;
+  if (ui.upload) {
+    try {
+      const digest = await crypto.subtle.digest("SHA-256", await ui.upload.arrayBuffer());
+      sha = [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    } catch { sha = "unknown"; }  // cannot compare here: counted as a new image (the server compares again)
+  }
+  try {
+    const check = await api("POST", `/api/projects/${encodeURIComponent(ui.name)}/reimport/check`, { settings: reimportSettings(r), image_sha256: sha });
+    if (check.nothing_changed) { r.note = "Nothing changed: choose another image or change a setting first."; render(); return; }
+    const loses = check.artwork_edits_lost || check.review_edits_lost || check.saved_reviews_lost.length || check.detail_choices_lost
+      || (check.replaces_plan && !check.working_is_accepted);
+    if (loses) { r.confirm = check; render(); return; }
+    await reimportApply();
+  } catch (err) {
+    showError(err, "Import settings not applied");
+    render();
+  }
+}
+
+async function reimportApply() {
+  const r = ui.reimport;
+  const params = new URLSearchParams({ ...reimportSettings(r), filename: ui.upload?.name || "", plan: ui.planLater ? "0" : "1", confirm: "1" });
+  ui.error = null;
+  try {
+    const data = await api("POST", `/api/projects/${encodeURIComponent(ui.name)}/reimport?${params}`, undefined, ui.upload || new Blob([]));
+    r.confirm = null;
+    pollJob(data.job);
+  } catch (err) {
+    showError(err, "Import settings not applied");
+    render();
+  }
+}
+
+// One label for the import action, whichever way the form was last drawn or toggled.
+const importLabel = () => (ui.planLater ? "Import and prepare artwork" : "Import and plan layers");
+
 function bindImport() {
   const zone = $("#dropzone");
   const input = $("#file-input");
@@ -634,10 +875,14 @@ function bindImport() {
   const choose = (file) => {
     if (!file) return;
     ui.upload = file;
+    if (ui.reimport) { ui.reimport.confirm = null; ui.reimport.note = null; }
     render();
   };
-  zone.addEventListener("click", () => input.click());
-  zone.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") input.click(); });
+  if (zone.dataset.compact) $("#replace-image")?.addEventListener("click", () => input.click());
+  else {
+    zone.addEventListener("click", () => input.click());
+    zone.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") input.click(); });
+  }
   input.addEventListener("change", () => choose(input.files[0]));
   zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("drag"); });
   zone.addEventListener("dragleave", () => zone.classList.remove("drag"));
@@ -678,8 +923,8 @@ function proposalView() {
   if (!p) {
     return `<div class="panel stack">
       <h2>Proposal</h2>
-      <p class="muted">${busy() ? "The L1 proposal is running: color intake, the approved planner for each candidate, validation, and an STL export of the selected candidate that is reopened and checked. STEP files are made and verified with the print kit." : "No proposal yet."}</p>
-      ${busy() ? "" : `<button class="primary" data-action="propose">Run the proposal</button>`}
+      <p class="muted">${busy() ? "Planning the layers: preparing the colors, planning each candidate and checking the layers and their exported files." : "Not planned yet."}</p>
+      ${busy() ? "" : `<button class="primary" data-action="propose">Plan layers</button>`}
       <figure style="max-width:280px"><img class="img" src="${esc(ui.state.source_url)}" alt="source image"><figcaption>Source image as uploaded</figcaption></figure>
     </div>`;
   }
@@ -693,8 +938,8 @@ function proposalView() {
   const rows = p.candidates.map((c) => `
     <tr class="${c.name === p.selected ? "selected" : ""} ${c.name === reviewing ? "reviewing" : ""}" data-candidate="${esc(c.name)}" title="${esc(`Planner: ${c.name} · planned in ${fmt(c.planning_seconds, 1)} s`)}">
       <td><div class="cand-name"><strong>${esc(candLabel(c.name))}</strong>${c.name === reviewing ? " " + badge("neutral", "in review") : ""}${c.name === p.selected ? " " + badge("ok", "recommended") : ""}${saved[c.name] ? " " + badge("outline", "saved review", `Saved ${localTime(saved[c.name].parked_utc)} with ${saved[c.name].edits} edit(s)`) : ""}${c.status === "VALID" ? "" : " " + statusBadge("bad", c.status)}</div>
-        ${c.sheet_masks ? `<div class="sheet-strip" data-testid="cand-sheets" aria-label="Sheets front to back">${c.sheet_masks.map((m, i) => `<i class="sheet-thumb" style="background-color:${esc(m.color)};-webkit-mask-image:url('${esc(m.url)}');mask-image:url('${esc(m.url)}')" title="Layer ${i + 1} · ${esc(m.color)}"></i>`).join("")}</div>` : ""}</td>
-      <td>${fmt(c.sheet_count)}${c.same_sheets_as_selected ? ` <span class="small muted" data-testid="cand-same">same sheets as recommended</span>` : ""}</td>
+        ${c.sheet_masks ? `<div class="sheet-strip" data-testid="cand-sheets" aria-label="Layers front to back">${c.sheet_masks.map((m, i) => `<i class="sheet-thumb" style="background-color:${esc(m.color)};-webkit-mask-image:url('${esc(m.url)}');mask-image:url('${esc(m.url)}')" title="Layer ${i + 1} · ${esc(m.color)}"></i>`).join("")}</div>` : ""}</td>
+      <td>${fmt(c.sheet_count)}${c.same_sheets_as_selected ? ` <span class="small muted" data-testid="cand-same">same layers as recommended</span>` : ""}</td>
       ${anySplit ? `<td>${c.source_regions_split_across_sheets ? `${fmt(c.source_regions_split_across_sheets)}${c.seam_length_mm != null ? ` <span class="muted small">(${fmt(c.seam_length_mm)} mm seams)</span>` : ""}` : "none"}${c.cell_refinement ? " " + badge("neutral", "refined cells") : ""}</td>` : ""}
       ${anyMismatch ? `<td>${c.reconstruction_mismatched_pixels === 0 ? '<span class="yes">✓</span> exact' : c.reconstruction_mismatched_pixels == null ? "–" : `${fmt(c.reconstruction_mismatched_pixels)} px differ`}</td>` : ""}
       <td>${c.status === "PLANNING_FAILED" ? `<span class="small muted">${esc(c.reason || "")}</span>` :
@@ -711,11 +956,11 @@ function proposalView() {
   const summary = sel ? `<div class="plan-summary">
       ${img.assembled_front ? `<img class="img plan-thumb" src="${esc(img.assembled_front)}" alt="assembled front view of the selected plan">` : ""}
       <div class="stack" style="gap:6px">
-        <div class="plan-figure"><strong>${fmt(sel.sheet_count)} sheets</strong> <span class="muted">· ${(p.palette || []).length} colors</span></div>
+        <div class="plan-figure"><strong>${fmt(sel.sheet_count)} layers</strong> <span class="muted">· ${(p.palette || []).length} colors</span></div>
         <div class="row" title="Colors front to back">${(sel.front_to_back_colors || []).map((h) => swatch(h, true)).join("")}<span class="small muted">front → back</span></div>
         <div class="small muted" title="${esc(`Planner: ${sel.name}`)}"><strong>${esc(candLabel(sel.name))}</strong> (recommended) · ${sel.source_regions_split_across_sheets ? `${fmt(sel.source_regions_split_across_sheets)} color region(s) split across layers` : "no color split across layers"} · ${sel.reconstruction_mismatched_pixels === 0 ? "matches the artwork exactly" : `${fmt(sel.reconstruction_mismatched_pixels)} px differ from the artwork`}</div>
       </div></div>`
-    : `<div class="row"><h4 style="margin:0">Palette</h4>${(p.palette || []).map((h) => swatch(h, true)).join("")}</div>`;
+    : `<div class="row"><h4 style="margin:0" data-testid="plan-palette">Palette ${badge("neutral", `${(p.palette || []).length} color${(p.palette || []).length === 1 ? "" : "s"}`)}</h4>${(p.palette || []).map((h) => swatch(h, true)).join("")}</div>`;
   return `<div class="panel stack">
       <div class="spread">
         <h2>Plan ${badge(ready ? "ok" : notPlanned ? "neutral" : "warn", ready ? "Ready for review" : notPlanned ? "Artwork prepared · not planned yet" : "Needs your decision")}</h2>
@@ -731,7 +976,7 @@ function proposalView() {
       ${rows ? `<details class="section subtle" data-section="candidates" data-testid="candidates-section" ${openAttr("candidates", !ready && !notPlanned)}>
         <summary><h4 style="margin:0">Compare candidates</h4><span class="small muted">${p.candidates.length} candidate${p.candidates.length === 1 ? "" : "s"} · ${p.candidates.filter((c) => c.status === "VALID").length} valid</span></summary>
         <div class="section-body"><div class="table-wrap"><table>
-        <thead><tr><th>Candidate · sheets front → back</th><th>Sheets</th>${anySplit ? "<th>Colors split across layers</th>" : ""}${anyMismatch ? "<th>Front view vs artwork</th>" : ""}<th></th></tr></thead>
+        <thead><tr><th>Candidate · layers front → back</th><th>Layers</th>${anySplit ? "<th>Colors split across layers</th>" : ""}${anyMismatch ? "<th>Front view vs artwork</th>" : ""}<th></th></tr></thead>
         <tbody>${rows}</tbody></table></div></div></details>` : ""}
       ${notes.length || cadLine ? `<details class="section subtle" data-section="flags" ${openAttr("flags", !ready && !notPlanned)}>
         <summary><h4 style="margin:0">Notes</h4><span class="small muted">${notes.length} note${notes.length === 1 ? "" : "s"}${warnings ? ` · ${warnings} to check` : ""}</span></summary>
@@ -740,13 +985,14 @@ function proposalView() {
     </div>
     ${ui.state.draft ? "" : issuesPanel()}
     ${ui.state.draft ? "" : artworkPanel()}
-    ${attemptsPanel()}
-    <h4 class="group-label" data-testid="more-options">More options</h4>
+    ${upscalePanel()}
+    <div class="panel more-options" data-testid="more-options">
+    <h4 class="group-label">More options</h4>
     ${thresholdsPanel()}
     ${resizePanel()}
-    ${upscalePanel()}
     ${cleanupPanel(p, reviewing)}
     ${detailsPanel(p, reviewing)}
+    ${attemptsPanel()}
     <details class="panel section" data-section="proposal-previews" ${openAttr("proposal-previews", !ready && !notPlanned)}>
       <summary><h3>Previews</h3><span class="small muted">source · flat-color target · assembled · exploded${obstruction.length ? " · obstruction maps" : ""} ${infoTip("Drawn from the reopened STL of the selected candidate. Click an image to open it full size.")}</span></summary>
       <div class="section-body stack">
@@ -759,7 +1005,8 @@ function proposalView() {
       </div>
       ${img.source_comparison ? `<figure style="margin:0"><img class="img" style="max-width:720px" src="${esc(img.source_comparison)}" alt="comparison"><figcaption>Target | assembled | mismatches in red</figcaption></figure>` : ""}
       </div>
-    </details>`;
+    </details>
+    </div>`;
 }
 
 // Physical size: measure the findings now, tabulate them against larger sheets that fit the
@@ -774,19 +1021,15 @@ function resizePanel() {
   const r = ui.state.resize;
   if (!r) return "";
   const a = r.analysis;
-  const env = ui.info?.bambu;
   const last = r.last_check;
-  const chosen = ui.resizePrinter ?? a?.bambu_printer ?? "";
-  const printers = env ? `<label class="field"><span>Usable area of</span><select id="resize-printer" ${busy() ? "disabled" : ""}>
-      <option value="">the process bed (${fmt(Number(ui.process.bed_x_mm), 0)} × ${fmt(Number(ui.process.bed_y_mm), 0)} mm)</option>
-      ${env.printers.map((x) => `<option value="${esc(x.preset)}" ${x.preset === chosen ? "selected" : ""}>${esc(x.model)} (keep-out zones excluded)</option>`).join("")}</select></label>` : "";
+  const printer = kitPrinter();
   const failed = ui.state.proposal?.status === "NEEDS_USER_DECISION";
   return `<details class="panel section" data-section="resize" data-testid="resize-panel" ${openAttr("resize", Boolean(a || last || failed))}>
     <summary><h3>Physical size ${r.sheet_mm !== r.import_sheet_mm ? badge("neutral", `resized from ${fmt(r.import_sheet_mm, 1)} mm`) : ""}</h3><span class="small muted">${sizeLabel(r.sheet_size_mm || [r.sheet_mm, r.sheet_mm])} sheet · make the sheets larger or smaller ${infoTip("A larger sheet widens every opening and strip by the same ratio; a smaller one narrows them. Every printability threshold is in millimetres, so some findings clear by size alone; others (topology, unmeasured necks) cannot. Nothing is resized without your approval; the image is never edited.")}</span></summary>
     <div class="section-body stack">
     ${last ? resizeCheck(last) : ""}
-    ${r.available ? `<details class="section" data-section="resize-process" ${openAttr("resize-process")}><summary>Printer and process for the check: <strong>${esc(ui.process.name)}</strong></summary>${processForm("rs")}</details>
-    <div class="row">${printers}<button class="${a ? "" : "primary"}" data-action="resize-analyze" data-testid="resize-analyze" ${busy() ? "disabled" : ""}>Check printability at other sizes</button></div>`
+    ${r.available ? `<div class="row"><button class="${a ? "" : "primary"}" data-action="resize-analyze" data-testid="resize-analyze" ${busy() ? "disabled" : ""}>Check printability at other sizes</button>
+      <span class="small muted" data-testid="resize-printer">for ${esc(printer ? `${printer.model} (keep-out zones excluded)` : `${ui.process.name} (${fmt(Number(ui.process.bed_x_mm), 0)} × ${fmt(Number(ui.process.bed_y_mm), 0)} mm bed)`)} · <a href="#" data-action="printer-settings">change printer</a></span></div>`
       : `<p class="small muted">${esc(r.reason || "")}</p>`}
     ${a ? resizeAnalysis(a) : ""}
     ${a && r.preview ? resizePreview(r.preview, a) : ""}
@@ -813,11 +1056,11 @@ function resizeCheck(c) {
   const reviewing = ui.state.record.candidate;
   const sameCandidate = reviewing && after && reviewing === after.candidate;
   const rows = left.map((u, i) => `<tr data-testid="resize-unsupported"><td>${i + 1}</td><td>${esc(u.kind.replace(/_/g, " "))}</td><td>${fmt(u.width_mm, 2)} mm</td><td><code>${esc(u.sheet)}</code></td><td>${locateCell(u.sheet, u.at_mm)}</td></tr>`).join("");
-  const path = !left.length ? "" : `<div class="banner info" data-testid="resize-manual-path"><strong>Correct these manually in the Review editor</strong>
+  const path = !left.length ? "" : `<div class="banner info" data-testid="resize-manual-path"><strong>What you can do about these</strong>
       <ol class="small" style="margin:6px 0 0">
-        <li>${sameCandidate ? `Review of <code>${esc(reviewing)}</code> is open: use <strong>Locate</strong> above (or in Printability).` : reviewing ? `A review of another candidate exists; Locate works for sheets it shares.` : `Start the review of <code>${esc(after.candidate)}</code>: <button class="small primary" data-action="start-review" data-candidate="${esc(after.candidate)}" ${busy() ? "disabled" : ""}>Review this candidate</button> — then <strong>Locate</strong> appears here and in Printability.`}</li>
-        <li>On that sheet, widen the opening with <strong>Cut slot</strong> or <strong>Cut rectangle</strong>, or close it with <strong>Fill cutout</strong>. Every edit is re-validated; a change that alters the front view must be accepted with <strong>Accept front view as artwork</strong> (your approval).</li>
-        <li>Run the printability estimate again on the edited draft.</li></ol></div>`;
+        <li>${sameCandidate ? `The review of ${esc(candLabel(reviewing))} is open: use <strong>Locate</strong> above (or Issues in Review layers).` : reviewing ? `A review of another candidate exists; Locate works for layers it shares.` : `Start the review of ${esc(candLabel(after.candidate))}: <button class="small primary" data-action="start-review" data-candidate="${esc(after.candidate)}" ${busy() ? "disabled" : ""}>Review this candidate</button> — then <strong>Locate</strong> appears here and in Issues.`}</li>
+        <li>Widen or remove the narrow part in the artwork (<strong>Edit artwork</strong>) and plan again, or try another sheet size.</li>
+        <li>Check printability again in Review layers → Issues.</li></ol></div>`;
   return `<div class="subpanel stack" data-testid="resize-check"><h4 style="margin:0">Last resize: ${sizeLabel(c.from_size_mm || [c.from_mm, c.from_mm])} → ${sizeLabel(c.to_size_mm || [c.to_mm, c.to_mm])} ${badge(c.proposal_status === "PROPOSAL_READY_FOR_REVIEW" ? "ok" : "warn", c.proposal_status)}</h4>
     <div class="table-wrap"><table><thead><tr><th></th><th>Kind</th><th>Findings (${esc(c.process.name)})</th><th>Sheets</th></tr></thead><tbody>
       ${row(`Before, at ${sizeLabel(c.from_size_mm || [c.from_mm, c.from_mm])}`, badge("neutral", "measured"), c.before.counts, c.before.sheet_count)}
@@ -920,7 +1163,7 @@ function thresholdsPanel() {
   if (!t) return "";
   const low = t.smallest_mm ?? 0;
   return `<details class="panel section" data-section="thresholds" data-testid="thresholds-panel" ${openAttr("thresholds", t.stale)}>
-    <summary><h3>Physical limits</h3><span class="small muted">material ${fmt(t.material_width_mm, 2)} mm · cutouts ${fmt(t.cutout_width_mm, 2)} mm${t.is_default ? " · defaults" : ""}${t.stale ? " · " + badge("warn", "re-plan needed") : ""}</span></summary>
+    <summary><h3>Planning limits</h3><span class="small muted">minimum material ${fmt(t.material_width_mm, 2)} mm · minimum cutout ${fmt(t.cutout_width_mm, 2)} mm${t.is_default ? " · defaults" : ""}${t.stale ? " · " + badge("warn", "re-plan needed") : ""} ${infoTip("The narrowest material and cutout the planner allows when it makes the layers. Your printer's own values (for the printability estimate) are in the Export printer settings.")}</span></summary>
     <div class="section-body stack">
       <div class="form-grid">
         <label class="field"><span>Min material width (mm)</span><input id="t-material" type="number" step="0.01" min="${low}" value="${t.material_width_mm}" data-testid="material-width"></label>
@@ -1059,7 +1302,7 @@ function attemptsPanel() {
       <td class="small">${a.sheet_mm ? `${sizeLabel(a.sheet_size_mm || [a.sheet_mm, a.sheet_mm])} sheet · ` : ""}replaced by ${a.replaced_by.kind === "physical_resize" ? `resize to ${sizeLabel(a.replaced_by.sheet_size_mm || [a.replaced_by.sheet_mm, a.replaced_by.sheet_mm])}` : a.replaced_by.kind === "artwork_edit" ? `planning from the edited artwork (${a.replaced_by.region_recolors} artwork edit${a.replaced_by.region_recolors === 1 ? "" : "s"})` : `${a.replaced_by.upscale_factor}× processing (scale ${a.replaced_by.scale})`}: ${esc(a.replaced_by.status)}; ${a.replaced_by.approved_visible_changes} visible changes approved</td>
       <td class="small"><a href="${esc(a.images.target)}" target="_blank" rel="noopener">target</a>${a.images.obstruction.map((u) => ` · <a href="${esc(u)}" target="_blank" rel="noopener">obstruction map</a>`).join("")} · ${a.images.comparison ? `<a href="${esc(a.images.comparison)}" target="_blank" rel="noopener">preview comparison</a>` : ""}</td></tr>`).join("");
   const state = c.working_is_accepted ? badge("ok", "current plan accepted") : c.exists ? badge("warn", "current plan not accepted") : badge("neutral", "nothing accepted yet");
-  return `<details class="panel section" data-section="attempts" data-testid="attempts" ${openAttr("attempts", Boolean(c.exists || c.working_plan))}>
+  return `<details class="panel section" data-section="attempts" data-testid="attempts" ${openAttr("attempts", Boolean((c.recovered || []).length))}>
     <summary><h3>Accepted plan${attempts.length ? " &amp; earlier attempts" : ""}</h3><span class="small">${state}${c.exists ? ` <span class="muted">accepted ${esc(localTime(c.accepted_utc))}</span>` : ""}${attempts.length ? ` <span class="muted">· ${attempts.length} earlier attempt${attempts.length === 1 ? "" : "s"}</span>` : ""}</span></summary>
     <div class="section-body stack">${actions}
     ${accepted || rows ? `<div class="table-wrap"><table><thead><tr><th>Attempt</th><th>Result</th><th>Candidates</th><th>Retry</th><th>Evidence</th></tr></thead><tbody>${accepted}${rows}</tbody></table></div>` : ""}</div>
@@ -1113,6 +1356,7 @@ function detailsPanel(p, reviewing) {
   const details = p.details || [];
   if (!details.length) return "";
   const kindLabel = { color_not_in_palette: "color not in the palette", removed_by_cleanup: "removed by speckle cleanup" };
+  const locked = Boolean(reviewing || p.intake_rerun_blocked);
   const changed = details.some((d) => {
     const c = detailChoice(p, d);
     return c.action !== d.action.action || (c.action === "adjust" && (c.color || "").toUpperCase() !== (d.action.color || "").toUpperCase());
@@ -1123,7 +1367,7 @@ function detailsPanel(p, reviewing) {
     const opt = (value, label) => `<label class="check small"><input type="radio" name="${esc(name)}" value="${value}" data-detail="${esc(d.id)}" ${c.action === value ? "checked" : ""} ${reviewing ? "disabled" : ""}> ${label}</label>`;
     return `<tr data-testid="intake-detail" data-detail="${esc(d.id)}">
       <td>${i + 1}</td>
-      <td style="width:360px;min-width:240px"><img class="img" style="max-width:360px" src="${esc(d.image_url)}" alt="original | default intake | as planned" loading="lazy"></td>
+      <td style="width:${locked ? 200 : 360}px;min-width:${locked ? 160 : 240}px"><img class="img" style="max-width:${locked ? 200 : 360}px" src="${esc(d.image_url)}" alt="original | default intake | as planned" loading="lazy"></td>
       <td class="small"><strong>${esc(kindLabel[d.kind] || d.kind)}</strong><br>
         ${swatch(d.original_hex)} ${esc(d.original_hex)} → ${swatch(d.processed_hex)} ${esc(d.processed_hex)} by default<br>
         ${fmt(d.area_mm2, 2)} mm² · ${fmt(d.width_mm, 2)} mm wide${d.size_notes.length ? `<br><span class="muted">${esc(d.size_notes.join("; "))} (size only; the printability estimate is separate)</span>` : ""}<br>
@@ -1137,7 +1381,7 @@ function detailsPanel(p, reviewing) {
     </tr>`;
   }).join("");
   return `<details class="panel section" data-section="intake-details" data-testid="intake-details" ${openAttr("intake-details", !reviewing && changed)}>
-    <summary><h3>Details changed by intake ${badge("warn", `${details.length}`)}</h3>
+    <summary><h3>Details changed by intake ${badge(locked ? "neutral" : "warn", `${details.length}`)}</h3>
       <span class="small muted">original | default intake | as planned · nothing is discarded without your choice</span></summary>
     <div class="section-body stack">
       <p class="small muted">Removed pieces (e.g. eye whites) are kept by default, however small. Colors missing from the palette (e.g. lips, gold) keep the nearest palette color until you choose: preserving one adds its color as a new filament.${p.palette_added?.length ? ` Added by your choices: ${p.palette_added.map((h) => `${swatch(h)} ${esc(h)}`).join(" ")}.` : ""}</p>
@@ -1184,12 +1428,14 @@ const ICON = {
   fit: svg('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
   undo: svg('<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'),
   check: svg('<path d="M5 12l5 5 9-10"/>'),
+  pencil: svg('<path d="M4 20l1-4L16 5l3 3L8 19z"/><path d="M14 7l3 3"/>'),
   plan: svg('<path d="M7 4l12 8-12 8z"/>'),
   fill: svg('<path d="M5 11l6-6 8 8-6 6z"/><path d="M5 11h14"/><path d="M20 16s1.5 2 1.5 3a1.5 1.5 0 0 1-3 0c0-1 1.5-3 1.5-3z"/>'),
   line: svg('<path d="M5 19L19 5"/><circle cx="5" cy="19" r="1.5"/><circle cx="19" cy="5" r="1.5"/>'),
   curve: svg('<path d="M4 19C6 6 18 18 20 5"/><circle cx="4" cy="19" r="1.5"/><circle cx="20" cy="5" r="1.5"/>'),
   brush: svg('<path d="M14 4l6 6-8 8-6-6z"/><path d="M6 12c-2 1-3 3-3 6 3 0 5-1 6-3"/>'),
   gap: svg('<path d="M4 12a6 6 0 0 1 6-6"/><path d="M14 18a6 6 0 0 0 6-6"/><path d="M10 6l4 12" stroke-dasharray="2 2.5"/>'),
+  move: svg('<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
 };
 
 // Drawing tools paint the chosen color with a chosen thickness: Line (drag), Curve (drag, then bend
@@ -1210,7 +1456,15 @@ function artOpLabel(op) {
   if (op.op === "recolor_regions") return `Recolor ${op.regions.length} region${op.regions.length === 1 ? "" : "s"}`;
   if (op.op === "simplify_tips") return `Simplify ${op.tips.length} tiny tip${op.tips.length === 1 ? "" : "s"}`;
   if (op.op === "fit_composition") return `Fit artwork to canvas ${+(op.scale * 100).toFixed(1)} %${op.mode === "manual" ? " (manual)" : ""}`;
+  if (op.op === "move_region") return `Move region ${moveText(op.offset_px)}`;
+  if (op.op === "scale_region") return `Resize region to ${op.size_px[1]} × ${op.size_px[0]} px`;
   return "Fill";
+}
+
+// "3 px down, 2 px left" for a [rows, columns] offset.
+function moveText([dr, dc]) {
+  const part = (n, pos, neg) => (n ? `${Math.abs(n)} px ${n > 0 ? pos : neg}` : "");
+  return [part(dr, "down", "up"), part(dc, "right", "left")].filter(Boolean).join(", ") || "0 px";
 }
 
 // Centre line of a stroke in artwork pixels ([row, col]); the same cubic sampling as the server.
@@ -1343,6 +1597,7 @@ function artworkSelectionCard(sel, s) {
       curve: "Curve: drag from start to end, then drag the control points to bend it.",
       brush: "Brush: first click the region(s) to paint in (Shift+Click adds); then paint inside them.",
       gap: "Close gap: choose the contour's color and thickness, then click near each end of the gap.",
+      move: "Move / Resize: click a region to select it, then drag it to its new place, or drag a corner to resize it.",
     }[s.mode] || "Click a region in the artwork to select it.";
     return `<div class="art-empty small muted" data-testid="art-empty">${hint}</div>`;
   }
@@ -1358,6 +1613,81 @@ function artworkSelectionCard(sel, s) {
     <div class="art-selection-head"><div class="row"><strong data-testid="art-selection-count">${sel.regions} regions selected</strong> ${swatches(sel.colors)} <span class="small muted">${fmt(sel.pixels)} px · ${fmt(sel.area_mm2, 2)} mm²</span></div>${clear}</div>
     ${sel.colors.length > 1 ? `<p class="small" style="margin:0">${sel.colors.length} different original colors; all take the new color together.</p>` : ""}
     <ul class="small art-region-list">${items}</ul>${brushNote(s)}</div>`;
+}
+
+// Move tool: the color the place the region leaves takes. The one color around the region is used as it is;
+// with several colors around it (or the frame padding) nothing is guessed: the user picks one.
+const moveFillColor = (s) => s.moveFill || s.move?.fill.auto || null;
+const scaleFillColor = (s) => s.moveFill || s.move?.outlineFill?.auto || null;
+function moveCard(s, palette) {
+  const m = s.move;
+  if (!m) return "";
+  if (s.scale) return scaleCard(s, palette);
+  const f = m.fill;
+  const chosen = moveFillColor(s);
+  const around = f.around.map((c) => c.hex);
+  const others = palette.map((c) => c.hex).filter((h) => !around.includes(h) && h !== m.color);
+  const dis = busy() || ui.artPending ? "disabled" : "";
+  const btn = (h) => `<button class="art-swatch tip ${chosen === h ? "chosen" : ""}" data-action="art-move-fill" data-color="${esc(h)}" data-testid="art-move-fill" aria-label="Fill with ${esc(h)}" aria-pressed="${chosen === h}" data-tip="${esc(h)}" ${h === m.color ? "disabled" : dis}><span class="swatch-fill" style="background:${esc(h)}"></span></button>`;
+  const status = f.auto
+    ? `${swatch(chosen)} <strong>${esc(chosen)}</strong> <span class="small muted">${chosen === f.auto ? "the color around the region" : "chosen"}</span>`
+    : chosen ? `${swatch(chosen)} <strong>${esc(chosen)}</strong> <span class="small muted">chosen</span>`
+    : `<span class="warn-text small" data-testid="art-move-fill-needed">${f.touches_frame ? "The region touches the edge of the artwork" : `The region is surrounded by ${around.length} colors`}: choose the color for the place it leaves.</span>`;
+  return `<div class="subpanel art-colors" data-testid="art-move">
+      <h4>Place it leaves</h4>
+      <div class="row" data-testid="art-move-fill-status">${status}</div>
+      <div class="art-color-row" role="group" aria-label="Color for the place it leaves">${around.filter((h) => h !== m.color).map(btn).join("")}
+        ${others.length ? `<span class="art-sep" aria-hidden="true"></span>${others.map(btn).join("")}` : ""}</div>
+      <p class="small muted" style="margin:0">Drag the region to move it · Esc cancels while dragging. Exact pixels: same shape and color, nothing else changes.</p>
+      ${scaleRow(s)}
+    </div>`;
+}
+
+// Resize: the size as percentages of the region's box (linked while "Keep proportions" is on). Typing a value starts
+// a pending resize like dragging a handle does; nothing changes in the artwork until Apply.
+function scaleRow(s) {
+  const m = s.move;
+  const [h, w] = boxSize(m.region.bbox_px);
+  const size = s.scale?.size || [h, w];
+  const pct = (n, d) => +((n / d) * 100).toFixed(1);
+  const dis = busy() || ui.artPending ? "disabled" : "";
+  const field = (id, value, label) => `<label class="art-scale-field">${label}<input id="${id}" type="number" min="1" max="1000" step="1" value="${value}" data-testid="${id}" ${dis}><span>%</span></label>`;
+  return `<div class="art-scale-row" data-testid="art-scale">
+      <span class="small"><strong>Resize</strong></span>
+      ${s.scaleLock ? field("art-scale-pct", pct(size[1], w), "")
+        : `${field("art-scale-w", pct(size[1], w), "W")} ${field("art-scale-h", pct(size[0], h), "H")}`}
+      <label class="check small tip" data-tip="Corner handles keep the proportions; hold Shift while dragging to resize freely."><input type="checkbox" id="art-scale-lock" data-testid="art-scale-lock" ${s.scaleLock ? "checked" : ""} ${dis}> Keep proportions</label>
+    </div>`;
+}
+
+function scaleCard(s, palette) {
+  const m = s.move;
+  const v = scaleView(m, s.scale.size);
+  const f = m.outlineFill;
+  const chosen = scaleFillColor(s);
+  const dis = busy() || ui.artPending ? "disabled" : "";
+  const [h, w] = boxSize(m.region.bbox_px);
+  const problem = scaleProblem(s, v);
+  const around = f.around.map((c) => c.hex).filter((x) => x !== m.color);
+  const others = palette.map((c) => c.hex).filter((x) => !around.includes(x) && x !== m.color);
+  const btn = (x) => `<button class="art-swatch tip ${chosen === x ? "chosen" : ""}" data-action="art-move-fill" data-color="${esc(x)}" data-testid="art-scale-fill" aria-label="Fill with ${esc(x)}" aria-pressed="${chosen === x}" data-tip="${esc(x)}" ${dis}><span class="swatch-fill" style="background:${esc(x)}"></span></button>`;
+  const fillRow = v.exposed ? `<h4>Area it no longer covers</h4>
+      <div class="row" data-testid="art-scale-fill-status">${chosen ? `${swatch(chosen)} <strong>${esc(chosen)}</strong> <span class="small muted">${chosen === f.auto ? "the color around the region" : "chosen"}</span>`
+        : `<span class="warn-text small" data-testid="art-scale-fill-needed">The region is surrounded by ${f.touches_frame ? "the edge of the artwork and other colors" : `${around.length} colors`}: choose the color for the area it no longer covers.</span>`}</div>
+      <div class="art-color-row" role="group" aria-label="Color for the area it no longer covers">${around.map(btn).join("")}
+        ${others.length ? `<span class="art-sep" aria-hidden="true"></span>${others.map(btn).join("")}` : ""}</div>` : "";
+  return `<div class="subpanel art-colors" data-testid="art-scale-card">
+      <h4>Resize region</h4>
+      <div class="row small" data-testid="art-scale-size"><span>${swatch(m.color)} <strong>${v.size[1]} × ${v.size[0]} px</strong></span>
+        <span class="muted">was ${w} × ${h} px · ${scalePctText(v.size, [h, w])}</span></div>
+      ${scaleRow(s)}
+      ${fillRow}
+      ${problem && !needsFill(s, v) ? `<p class="warn-text small" data-testid="art-scale-problem" style="margin:0">${esc(problem)}</p>` : ""}
+      ${!problem && v.split ? `<p class="small muted" data-testid="art-scale-note" style="margin:0">Painted over its neighbours; ${esc(v.split)}</p>` : ""}
+      <div class="row"><button class="primary small" data-action="art-scale-apply" data-testid="art-scale-apply" ${problem || dis ? "disabled" : ""}>Apply resize</button>
+        <button class="small" data-action="art-scale-cancel" data-testid="art-scale-cancel" ${dis}>Cancel</button></div>
+      <p class="small muted" style="margin:0">Around its centre, with what it encloses · whole pixels, existing colors only · nothing changes until Apply.</p>
+    </div>`;
 }
 
 const brushNote = (s) => (s.mode === "brush" ? '<p class="small" data-testid="art-brush-note" style="margin:0">The brush paints only inside the selected region(s); nothing outside changes.</p>' : "");
@@ -1655,7 +1985,7 @@ function artworkPanel() {
   const pv = shape && isDrawOp(s.preview?.op) ? s.preview : null;
   const tipsShown = ui.tips.open && ui.tips.result;
   const image = tipsShown ? (ui.tips.view === "after" && ui.tips.result.images.after ? ui.tips.result.images.after : a.image)
-    : pv ? pv.images.after : s.selection ? s.selection.images.selection : a.image;
+    : pv ? pv.images.after : s.selection?.images?.selection ? s.selection.images.selection : a.image;  // Move: outline on the overlay
   const canPick = (sel || painting) && !busy() && !ui.artPending ? "" : "disabled";
   const u = a.unsaved || { count: 0, redo: 0, ops: [] };
   const savedDis = u.count || busy() ? "disabled" : "";  // the saved history waits for Save / Discard
@@ -1672,6 +2002,7 @@ function artworkPanel() {
       <div class="segmented" role="group" aria-label="Selection tool">
         ${tool("select", ICON.select, "Select", "Click a region to select it. Shift+Click adds or removes regions, of any colors.")}
         ${tool("box", ICON.box, "Box", "Limit box: drag a box; selections then stay inside it (e.g. one leg when both legs are one region).")}
+        ${tool("move", ICON.move, "Move / Resize", "Move / Resize: click a region, then drag it to move it, or drag a corner handle to resize it. The place it leaves takes the color around it.")}
       </div>
       <div class="segmented" role="group" aria-label="Paint tool">
         ${tool("fill", ICON.fill, "Fill", "Fill: click a region to fill exactly that connected region with the chosen color.")}
@@ -1693,6 +2024,8 @@ function artworkPanel() {
     : s.mode === "brush" ? (s.regions.length ? "Drag to paint inside the selection · Shift+Click adds or removes regions." : "Click the region to paint in first.")
     : s.mode === "gap" ? (s.gap ? `First end at row ${s.gap[0]}, column ${s.gap[1]}: click near the other end.` : "Click near the first end of the gap.")
     : s.mode === "fill" ? "Click a region to fill it."
+    : s.mode === "move" ? (s.scale ? "Drag a handle to resize · Shift: free proportions · Enter applies · Esc cancels."
+      : s.move ? "Drag the region to move it · drag a corner to resize it · click another region to select it." : "Click the region to move or resize.")
     : s.box ? `Box: rows ${s.box[0]}–${s.box[2] - 1}, columns ${s.box[1]}–${s.box[3] - 1}.`
     : "Click to select · Shift+Click to add or remove.";
 
@@ -1727,8 +2060,8 @@ function artworkPanel() {
       <div class="row">
         <button class="icon-btn tip" data-action="art-session" data-session="undo" data-testid="art-session-undo" aria-label="Undo" data-tip="Undo the last unsaved change (Ctrl+Z)" ${u.count && !u.stale ? dis : "disabled"}>${ICON.undo}</button>
         <button class="icon-btn tip" data-action="art-session" data-session="redo" data-testid="art-session-redo" aria-label="Redo" data-tip="Redo (Ctrl+Y)" ${u.redo && !u.stale ? dis : "disabled"}><span class="flip">${ICON.undo}</span></button>
-        <button class="ghost" data-action="art-discard-ask" data-testid="art-discard" ${u.count || u.stale ? dis : "disabled"}>Discard Changes</button>
-        <button class="save" data-action="art-session" data-session="save" data-testid="art-save" ${(u.count || shape) && !u.stale ? dis : "disabled"}>${ICON.check}<span>Save Changes</span></button>
+        <button class="ghost" data-action="art-discard-ask" data-testid="art-discard" ${u.count || u.stale ? dis : "disabled"}>Discard changes</button>
+        <button class="save" data-action="art-session" data-session="save" data-testid="art-save" ${(u.count || shape) && !u.stale ? dis : "disabled"}>${ICON.check}<span>Save changes</span></button>
       </div></div>`;
 
   const v = a.verify;
@@ -1737,8 +2070,9 @@ function artworkPanel() {
       ${edits.length || u.ops.length ? `<ul class="history small" data-testid="art-history">${u.ops.slice().reverse().map((e) => `<li class="unsaved" data-testid="art-history-unsaved"><span>${badge("warn", "unsaved")} ${esc(artOpLabel(e.op))} ${swatches(e.from_colors)} → ${toSwatches(e)} ${fmt(e.selection.pixels)} px</span></li>`).join("")}${edits.slice().reverse().map((e) => `<li><span>#${e.index} ${esc(artOpLabel(e.op))} ${swatches(e.from_colors)} → ${toSwatches(e)} ${fmt(e.selection.pixels)} px${!isDrawOp(e.op) && e.op.op !== "simplify_tips" && (e.selection.regions || 1) > 1 ? ` · ${e.selection.regions} regions` : ""}${!isDrawOp(e.op) && e.selection.limited_by_box ? " (box)" : ""} · ${esc(ART_SOURCES[e.op.source] || e.op.source)}${e.change.merged_with_adjacent_regions ? " · merged" : ""}</span>
           <button class="small ghost tip" data-action="art-undo" data-keep="${e.index}" ${e.index === edits.length ? "disabled" : savedDis} data-tip="Keep edits 1..${e.index}">Revert here</button></li>`).join("")}</ul>` : '<p class="small muted" style="margin:0">No artwork edits.</p>'}
       <div class="row"><button class="tool-btn" data-action="art-undo" data-testid="art-undo" ${edits.length ? savedDis : "disabled"}>${ICON.undo}<span>Undo last saved</span></button>
-        <button class="tool-btn" data-action="art-undo" data-keep="0" ${edits.length > 1 ? savedDis : "disabled"}>Revert all</button>
-        <button class="tool-btn ghost tip" data-action="art-verify" data-testid="art-verify" ${edits.length ? dis : "disabled"} data-tip="Technical check: reload the saved edit log and replay it from its base">Verify save/reload</button></div>
+        <button class="tool-btn" data-action="art-undo" data-keep="0" ${edits.length > 1 ? savedDis : "disabled"}>Revert all</button></div>
+      <details class="small" data-section="art-history-tech" ${openAttr("art-history-tech", Boolean(v))}><summary>Technical details</summary>
+        <button class="tool-btn ghost tip" data-action="art-verify" data-testid="art-verify" ${edits.length ? dis : "disabled"} data-tip="Reload the saved edit log and replay it from its base">Verify save/reload</button></details>
       ${v ? `<p class="small" data-testid="art-verify-result">${v.replay_identical ? `<span class="yes">✓</span> Replaying all ${v.edits} saved edit(s) from the base reproduces the saved artwork exactly.` : `<span class="no">✗</span> ${esc(v.problems.join("; "))}`} <span class="muted">(${esc(v.checked_utc)})</span></p>` : ""}</div>`;
 
   // Planning from the artwork; also shown where Apply was after a color change.
@@ -1749,7 +2083,7 @@ function artworkPanel() {
       <div><strong>${edits.length} artwork edit${edits.length === 1 ? "" : "s"} saved.</strong>
       <span class="small">The sheets are not planned for ${edits.length === 1 ? "it" : "them"} yet. Choose Plan sheets from this artwork to plan ${edits.length === 1 ? "it" : "them"}, or keep editing first.</span></div>
       <div class="row">${replanButton("art-try-again")}</div>${a.planned && ui.tab !== "proposal" ? replaceWarning() : ""}</div>` : "";
-  const replan = a.can_replan ? `<div class="subpanel art-replan" data-testid="art-replan">
+  const replan = a.can_replan && !callout ? `<div class="subpanel art-replan" data-testid="art-replan">
       ${replanButton("art-replan-button")}
       <span class="small muted">${u.count ? "Save Changes first." : "Nothing is planned until you click."} ${infoTip(replanNote)}</span>${a.planned && !callout && ui.tab !== "proposal" ? replaceWarning() : ""}</div>` : "";
 
@@ -1774,7 +2108,7 @@ function artworkPanel() {
           ${zoom}
           <span class="small muted coords" id="art-coords">${esc(hint)}</span>
         </div>
-        <div class="stack art-side">${ui.tips.open ? tipsCard() : `${callout}${shape ? shapeCard(shape, a.mm_per_pixel, pv) : artworkSelectionCard(sel, s)}${colors}`}</div>
+        <div class="stack art-side">${ui.tips.open ? tipsCard() : `${callout}${shape ? shapeCard(shape, a.mm_per_pixel, pv) : artworkSelectionCard(sel, s)}${s.mode === "move" ? moveCard(s, palette) : colors}`}</div>
       </div>
       <div class="grid2">
         <div class="stack" style="gap:6px"><h4 style="margin:0">Palette now ${badge("neutral", `${palette.length} colors`)} ${infoTip("One filament color per sheet; the planner decides how many sheets these colors need.")}</h4>
@@ -1979,6 +2313,62 @@ function drawArtOverlay() {
   const sy = (r.height / img.naturalHeight) * dpr;
   const ox = (r.left - c.left) * dpr;
   const oy = (r.top - c.top) * dpr;
+  const mv = ui.art.move;
+  // Move: the selected region outlined (the rest dimmed, as Select's highlight), or while dragging the place it
+  // leaves filled and the region at its new place; drawn from the region's exact pixels, no image request.
+  if (mv) {
+    const sprites = moveSprites(mv, ui.art.moveDrag ? moveFillColor(ui.art) : null);
+    const [r0, c0] = mv.region.bbox_px;
+    const [dr, dc] = ui.art.moveDrag ? ui.art.moveDrag.offset : [0, 0];
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;  // whole artwork pixels, scaled as blocks
+    const put = (sprite, row, col, pad = 0) => ctx.drawImage(sprite, ox + (col - pad) * sx, oy + (row - pad) * sy, sprite.width * sx, sprite.height * sy);
+    if (ui.art.moveDrag) put(sprites.hole, r0, c0);
+    else {
+      ctx.fillStyle = "rgba(255, 255, 255, 0.65)";
+      ctx.fillRect(ox, oy, img.naturalWidth * sx, img.naturalHeight * sy);
+    }
+    put(sprites.region, r0 + dr, c0 + dc);
+    put(sprites.ring, r0 + dr, c0 + dc, sprites.pad);
+    ctx.restore();
+  }
+  if (mv && ui.art.scale && !ui.art.moveDrag) {  // the resize preview replaces the selection view
+    const v = scaleView(mv, ui.art.scale.size);
+    const fill = v.exposed ? scaleFillColor(ui.art) : null;
+    const sp = scaleSprites(mv, v, fill);
+    const [r0, c0] = mv.region.bbox_px;
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    ctx.clearRect(0, 0, w, h);  // no dimming: the plain artwork with the resize on top
+    if (sp.hole) ctx.drawImage(sp.hole, ox + c0 * sx, oy + r0 * sy, sp.hole.width * sx, sp.hole.height * sy);
+    else if (v.exposed) {  // no fill chosen yet: the area it would leave is hatched
+      ctx.fillStyle = "rgba(255, 0, 255, 0.35)";
+      const bits = mv.filledBits, bw = mv.region.bbox_px[3] - c0;
+      for (let i = 0; i < bits.length; i++) if (bits[i]) ctx.fillRect(ox + (c0 + (i % bw)) * sx, oy + (r0 + Math.floor(i / bw)) * sy, sx, sy);
+    }
+    ctx.drawImage(sp.region, ox + v.box[1] * sx, oy + v.box[0] * sy, sp.region.width * sx, sp.region.height * sy);
+    ctx.restore();
+  }
+  if (mv && !ui.art.moveDrag) {  // the box and its resize handles (corners; all eight when proportions are free)
+    const box = ui.art.scale ? scaleView(mv, ui.art.scale.size).box : mv.region.bbox_px;
+    const bad = ui.art.scale && scaleProblem(ui.art, scaleView(mv, ui.art.scale.size)) && !scaleView(mv, ui.art.scale.size).same;
+    ctx.save();
+    ctx.strokeStyle = bad ? "#d70015" : "#007aff";
+    ctx.lineWidth = 1.5 * dpr;
+    ctx.setLineDash(ui.art.scale ? [] : [5 * dpr, 4 * dpr]);
+    ctx.strokeRect(ox + box[1] * sx, oy + box[0] * sy, (box[3] - box[1]) * sx, (box[2] - box[0]) * sy);
+    ctx.setLineDash([]);
+    const k = 8 * dpr;
+    for (const [row, col] of scaleHandles(box, !ui.art.scaleLock)) {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(ox + col * sx - k / 2, oy + row * sy - k / 2, k, k);
+      ctx.strokeRect(ox + col * sx - k / 2, oy + row * sy - k / 2, k, k);
+    }
+    ctx.restore();
+  }
+  canvas.dataset.moveRegion = mv ? mv.at.join(",") : "";  // what the overlay shows (tests, accessibility tools)
+  canvas.dataset.scaleSize = mv && ui.art.scale ? ui.art.scale.size.join("x") : "";
+  canvas.dataset.regionBox = mv ? (ui.art.scale ? scaleView(mv, ui.art.scale.size).box : mv.region.bbox_px).join(",") : "";
   const box = ui.art.drag ? artBox(ui.art.drag.from, ui.art.drag.to) : ui.art.box;
   ctx.lineWidth = 2 * dpr;
   if (box) {
@@ -2118,6 +2508,22 @@ function bindArtwork() {
       s.handle = handle;
       showCurrentArtwork();
       drawArtOverlay();
+    } else if (s.mode === "move" && scaleHandleAt(e)) {  // a resize handle: the resize stays pending until Apply
+      const dir = scaleHandleAt(e);
+      canvas.setPointerCapture(e.pointerId);
+      const start = s.scale ? s.scale.size.slice() : boxSize(s.move.region.bbox_px);
+      s.scaleDrag = { dir, start };
+      s.scale = { size: start };
+      showCurrentArtwork();
+      drawArtOverlay();
+    } else if (s.mode === "move") {
+      if (s.scale) return;  // Apply or Cancel the pending resize first (handles still adjust it)
+      if (!s.move || !moveHit(s.move, point)) return;  // elsewhere: a click selects that region (pointerup)
+      if (!moveFillColor(s)) { artNotice("Choose the color for the place the region leaves first."); return; }
+      canvas.setPointerCapture(e.pointerId);
+      s.moveDrag = { from: point, offset: [0, 0] };
+      showCurrentArtwork();  // the plain artwork under the live preview, not the dimmed selection view
+      drawArtOverlay();
     } else if (s.mode === "box") {
       canvas.setPointerCapture(e.pointerId);
       s.drag = { from: point, to: point };
@@ -2133,6 +2539,27 @@ function bindArtwork() {
     const c = $("#art-coords");
     if (c) c.textContent = `row ${point[0]} · column ${point[1]} (artwork pixels)`;
     if (ui.art.drag) { ui.art.drag.to = point; drawArtOverlay(); }
+    if (ui.art.scaleDrag && !ui.artPending) {
+      ui.art.scale = { size: scaleFromPointer(e) };
+      const v = scaleView(ui.art.move, ui.art.scale.size);
+      if (c) c.textContent = `Resizing to ${v.size[1]} × ${v.size[0]} px · release, then Apply · Esc cancels`;
+      refreshScaleCard();
+      return;
+    }
+    if (ui.art.mode === "move" && ui.art.move && !ui.art.moveDrag) {  // resize cursors over the handles
+      const hd = scaleHandleAt(e);
+      canvas.style.cursor = !hd ? "" : hd[0] && hd[1] ? (hd[0] === hd[1] ? "nwse-resize" : "nesw-resize") : hd[0] ? "ns-resize" : "ew-resize";
+    }
+    const md = ui.art.moveDrag;
+    if (md && !ui.artPending) {  // whole artwork pixels; the region's box stays inside the artwork
+      const img = $("#art-image");
+      const [r0, c0, r1, c1] = ui.art.move.region.bbox_px;
+      const clampTo = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+      md.offset = [clampTo(point[0] - md.from[0], -r0, img.naturalHeight - r1), clampTo(point[1] - md.from[1], -c0, img.naturalWidth - c1)];
+      if (c) c.textContent = `Moving ${moveText(md.offset)} · release to apply · Esc cancels`;
+      drawArtOverlay();
+      return;
+    }
     if (ui.art.handle !== null && ui.art.draw) { ui.art.draw.points[ui.art.handle] = point; drawArtOverlay(); return; }
     const stroke = ui.art.stroke;
     if (stroke) {
@@ -2146,6 +2573,19 @@ function bindArtwork() {
     if (busy() || e.button !== 0 || ui.artPending || ui.tips.open) return;
     const s = ui.art;
     const point = artPx(e);
+    if (s.moveCancelled) { s.moveCancelled = false; return; }  // Esc ended this drag
+    if (s.moveDrag) { await artworkMoveCommit(); return; }
+    if (s.scaleDrag) {  // the handle is released: the resize waits for Apply or Cancel
+      s.scaleDrag = null;
+      if (s.scale && scaleView(s.move, s.scale.size).same) s.scale = null;
+      render();
+      return;
+    }
+    if (s.mode === "move") {
+      if (s.scale) { artNotice("Apply or cancel the resize first."); return; }
+      if (!s.move || !moveHit(s.move, point)) await artworkMoveSelect(point);
+      return;
+    }
     if (s.handle !== null) {
       s.handle = null;
       await artworkDraw();
@@ -2184,6 +2624,10 @@ function bindArtwork() {
     if (s.mode === "eyedropper") await artworkSample(point);
     else if (s.mode === "fill") await artworkFill(point);
     else await artworkSelect(point, e.shiftKey);
+  });
+  canvas.addEventListener("pointercancel", () => {
+    if (ui.art.moveDrag && !ui.artPending) moveCancel();
+    if (ui.art.scaleDrag && !ui.artPending) scaleCancel();
   });
 }
 
@@ -2238,6 +2682,19 @@ function onArtKey(event) {
 // Inside the Artwork editor (not while typing): Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) undo / redo one unsaved
 // change; Enter finishes and Escape removes the pending Line / Curve / Close gap.
 async function onArtShortcut(event) {
+  if (event.key === "Escape" && ui.art.moveDrag && !ui.artPending) {  // wherever the focus is: the drag ends unchanged
+    event.preventDefault();
+    ui.art.moveCancelled = true;
+    moveCancel();
+    return;
+  }
+  if (ui.art.scale && !ui.artPending && (event.key === "Escape" || (event.key === "Enter" && !event.target.closest?.("button")))
+      && (event.key === "Escape" || event.target.closest?.('[data-testid="artwork-panel"]'))) {
+    event.preventDefault();
+    if (event.key === "Escape") { if (ui.art.scaleDrag) ui.art.moveCancelled = true; scaleCancel(); }
+    else artworkScaleApply();
+    return;
+  }
   if (!event.target.closest?.('[data-testid="artwork-panel"]') || event.target.closest("input, textarea, select")) return;
   const ctrl = event.ctrlKey || event.metaKey;
   const key = event.key.toLowerCase();
@@ -2456,6 +2913,372 @@ async function artworkSelect(at, additive = false) {
   }
   if (failed) showError(failed, "Artwork selection");
   render();
+}
+
+// -- Move tool: select one region, drag it, commit on release ------------------------------------------
+// The server finds the region (the same 4-connected component Select uses) and returns its exact pixels as
+// row runs. The drag preview is drawn in the browser from those pixels (no request while dragging); on
+// release the move is one edit of the working session (``move_region``), made and checked by the server.
+function moveBits(m) {
+  if (!m.bits) {
+    const [r0, c0, r1, c1] = m.region.bbox_px;
+    const w = c1 - c0;
+    m.bits = new Uint8Array((r1 - r0) * w);
+    for (const [r, a, b] of m.region.runs) m.bits.fill(1, r * w + a, r * w + b);
+  }
+  return m.bits;
+}
+
+function moveHit(m, [row, col]) {
+  const [r0, c0, r1, c1] = m.region.bbox_px;
+  return row >= r0 && row < r1 && col >= c0 && col < c1 && moveBits(m)[(row - r0) * (c1 - c0) + (col - c0)] === 1;
+}
+
+// Artwork-resolution images of the region (its color), the place it leaves (the fill) and its outline
+// (the pixels just outside it, 1 px padding); built once per selection and fill.
+// The outline is as wide as Select's highlight (core/artwork.py ``highlight``: 4-connected, image height / 512 px).
+function moveSprites(m, fill) {
+  const [r0, c0, r1, c1] = m.region.bbox_px;
+  const h = r1 - r0, w = c1 - c0;
+  const bits = moveBits(m);
+  const sprite = (width, height, paint) => {
+    const c = document.createElement("canvas");
+    c.width = width; c.height = height;
+    const ctx = c.getContext("2d");
+    const data = ctx.createImageData(width, height);
+    paint(new Uint32Array(data.data.buffer));
+    ctx.putImageData(data, 0, 0);
+    return c;
+  };
+  const rgba = (hex) => {  // one pixel as a little-endian RGBA word
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    return ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+  };
+  const solid = (hex) => sprite(w, h, (d) => { const v = rgba(hex); for (let i = 0; i < bits.length; i++) if (bits[i]) d[i] = v; });
+  if (!m.sprites) {
+    const pad = Math.max(1, Math.floor(($("#art-image")?.naturalHeight || 512) / 512));
+    const W = w + 2 * pad, H = h + 2 * pad;
+    let grown = new Uint8Array(W * H);
+    for (let y = 0; y < h; y++) grown.set(bits.subarray(y * w, (y + 1) * w), (y + pad) * W + pad);
+    for (let k = 0; k < pad; k++) {  // 4-connected dilation, ``pad`` times
+      const next = grown.slice();
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const i = y * W + x;
+          if (!grown[i] && ((x > 0 && grown[i - 1]) || (x < W - 1 && grown[i + 1]) || (y > 0 && grown[i - W]) || (y < H - 1 && grown[i + W]))) next[i] = 1;
+        }
+      }
+      grown = next;
+    }
+    const ring = sprite(W, H, (d) => {
+      const v = rgba("#ff00ff");
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          const yy = y - pad, xx = x - pad;
+          const inside = yy >= 0 && yy < h && xx >= 0 && xx < w && bits[yy * w + xx];
+          if (grown[y * W + x] && !inside) d[y * W + x] = v;
+        }
+      }
+    });
+    m.sprites = { pad, ring, region: solid(m.color), fill: null, hole: null };
+  }
+  if (fill && m.sprites.fill !== fill) Object.assign(m.sprites, { fill, hole: solid(fill) });
+  return m.sprites;
+}
+
+// Select the region to move (replacing any earlier one). ``keepFill``: the same fill choice stays.
+// A selection takes a few ms on the server, so the page is not re-rendered to show "Selecting…" first (that full
+// re-render cost more than the request); the outline is drawn on the overlay at once and the side panel follows
+// in the next frame. ``ui.artPending`` still keeps it to one artwork request at a time.
+async function artworkMoveSelect(at, keepFill = false) {
+  const s = ui.art;
+  if (ui.artPending) return;
+  ui.artPending = { label: "Selecting…", ghost: null };
+  let failed = null;
+  try {
+    const result = await artworkCall("preview", { op: "move_region", at_px: at, ...(s.box ? { box_px: s.box } : {}) });
+    Object.assign(s, { selection: result, regions: [], preview: null, draw: null, moveDrag: null, scale: null, scaleDrag: null,
+                       move: { at, box: result.selection.box_px, color: result.selection.color, region: result.region, fill: result.fill,
+                               outline: result.outline, outlineFill: result.outline_fill },
+                       moveFill: keepFill ? s.moveFill : null });
+  } catch (err) {
+    failed = err;
+  } finally {
+    artEnd();
+  }
+  if (failed) { ui.art.last = { text: `Not selected: ${failed.message || failed}`, bad: true }; render(); return; }
+  drawArtOverlay();  // the outline now, on the artwork already shown
+  await new Promise((ok) => requestAnimationFrame(() => setTimeout(ok)));  // ...painted before the panel is rebuilt
+  if (ui.art === s && s.move?.at === at) render();
+}
+
+// Release: the move becomes one edit; the moved region stays selected at its new place for the next move.
+async function artworkMoveCommit() {
+  const s = ui.art;
+  const m = s.move;
+  const offset = s.moveDrag.offset;
+  if (!offset[0] && !offset[1]) { s.moveDrag = null; render(); return; }
+  const op = { op: "move_region", at_px: m.at, offset_px: offset, ...(m.box ? { box_px: m.box } : {}),
+               ...(s.moveFill ? { fill: s.moveFill } : {}) };
+  const fill = s.moveFill;
+  if (!(await artworkAdd(op))) { ui.art.moveDrag = null; render(); return; }  // refused: nothing changed
+  const at = [m.at[0] + offset[0], m.at[1] + offset[1]];
+  const b = ui.art.box;  // the limit box stays only if the region's new place is inside it
+  if (b && !(at[0] >= b[0] && at[0] < b[2] && at[1] >= b[1] && at[1] < b[3])) ui.art.box = null;
+  ui.art.moveFill = fill;
+  await artworkMoveSelect(at, true);
+}
+
+function moveCancel() {
+  ui.art.moveDrag = null;
+  render();
+  artNotice("Move cancelled.");
+}
+
+// -- Resize (Move tool handles): the selected region, with what it encloses, to a new whole-pixel size around the
+// centre of its box. The preview is computed here with exactly the server's arithmetic (``core/artwork.py``
+// ``scale_source`` / ``scale_placement``): every new pixel copies the artwork pixel under its centre, so the preview
+// shows the very pixels Apply makes. Apply sends one ``scale_region`` edit to the working session.
+const boxSize = ([r0, c0, r1, c1]) => [r1 - r0, c1 - c0];
+const scaleSource = (size, n) => Array.from({ length: n }, (_, i) => Math.floor(((2 * i + 1) * size) / (2 * n)));
+function scalePlacement([r0, c0, r1, c1], [rows, cols]) {
+  const top = r0 + Math.floor((r1 - r0 - rows) / 2), left = c0 + Math.floor((c1 - c0 - cols) / 2);
+  return [top, left, top + rows, left + cols];
+}
+const scalePctText = (size, was) => (size[0] * was[1] === size[1] * was[0] ? `${+((size[1] / was[1]) * 100).toFixed(1)} %`
+  : `${+((size[1] / was[1]) * 100).toFixed(1)} % × ${+((size[0] / was[0]) * 100).toFixed(1)} %`);
+
+function bitsOf(runs) {  // a {bbox_px, runs} region as a bit per pixel of its box
+  const [h, w] = boxSize(runs.bbox_px);
+  const bits = new Uint8Array(h * w);
+  for (const [r, a, b] of runs.runs) bits.fill(1, r * w + a, r * w + b);
+  return bits;
+}
+
+// The artwork's pixels (the image shown is the working artwork at its natural size), read once per image.
+function artPixels() {
+  const img = $("#art-image");
+  if (!img?.naturalWidth || !img.complete) return null;
+  if (ui.artPixelCache?.src !== img.src) {
+    const c = document.createElement("canvas");
+    c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(img, 0, 0);
+    ui.artPixelCache = { src: img.src, width: c.width, height: c.height, data: new Uint32Array(ctx.getImageData(0, 0, c.width, c.height).data.buffer) };
+  }
+  return ui.artPixelCache;
+}
+
+// 4-connected pieces of a bit mask (the region at its new size must stay one piece).
+function pieces(bits, w, h) {
+  const seen = new Uint8Array(bits.length);
+  let n = 0;
+  const stack = [];
+  for (let i = 0; i < bits.length; i++) {
+    if (!bits[i] || seen[i]) continue;
+    n++; seen[i] = 1; stack.push(i);
+    while (stack.length) {
+      const k = stack.pop(), x = k % w, y = (k - x) / w;
+      for (const j of [x > 0 ? k - 1 : -1, x < w - 1 ? k + 1 : -1, y > 0 ? k - w : -1, y < h - 1 ? k + w : -1]) {
+        if (j >= 0 && bits[j] && !seen[j]) { seen[j] = 1; stack.push(j); }
+      }
+    }
+  }
+  return n;
+}
+
+// Everything the preview, the card and Apply need for one size (cached per size).
+function scaleView(m, size) {
+  const key = size.join("x");
+  if (m.scaleCache?.key === key) return m.scaleCache.view;
+  const [r0, c0, r1, c1] = m.region.bbox_px;
+  const [h, w] = [r1 - r0, c1 - c0];
+  const [H, W] = size;
+  const box = scalePlacement(m.region.bbox_px, size);
+  const px = artPixels();
+  const filled = m.filledBits || (m.filledBits = bitsOf(m.outline));
+  const region = moveBits(m);
+  const rows = scaleSource(h, H), cols = scaleSource(w, W);
+  const destFilled = new Uint8Array(H * W), destRegion = new Uint8Array(H * W), colors = new Uint32Array(H * W);
+  for (let i = 0; i < H; i++) {
+    for (let j = 0; j < W; j++) {
+      const k = rows[i] * w + cols[j];
+      if (!filled[k]) continue;
+      destFilled[i * W + j] = 1;
+      destRegion[i * W + j] = region[k];
+      if (px) colors[i * W + j] = px.data[(r0 + rows[i]) * px.width + (c0 + cols[j])];
+    }
+  }
+  const imgH = px?.height ?? Infinity, imgW = px?.width ?? Infinity;
+  const inside = box[0] >= 0 && box[1] >= 0 && box[2] <= imgH && box[3] <= imgW;
+  let exposed = false;  // part of the old place the new one does not cover
+  for (let y = 0; y < h && !exposed; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!filled[y * w + x]) continue;
+      const i = r0 + y - box[0], j = c0 + x - box[1];
+      if (i < 0 || j < 0 || i >= H || j >= W || !destFilled[i * W + j]) { exposed = true; break; }
+    }
+  }
+  const view = { size: [H, W], box, destFilled, destRegion, colors, inside, exposed, pieces: pieces(destRegion, W, H),
+                 same: H === h && W === w, split: "" };
+  m.scaleCache = { key, view };
+  return view;
+}
+
+const needsFill = (s, v) => v.exposed && !scaleFillColor(s);
+
+// Why Apply is not possible yet (null when it is). The server checks the same and the frame padding.
+function scaleProblem(s, v) {
+  if (v.same) return "Drag a handle or type a percentage to resize.";
+  if (!v.inside) return "The resized region would leave the artwork: make it smaller (or move it away from the edge first).";
+  if (v.pieces !== 1) return `At this size the region would break into ${v.pieces} pieces: choose a larger size.`;
+  if (v.exposed && !scaleFillColor(s)) return "Choose the color for the area it no longer covers.";
+  return null;
+}
+
+// Overlay sprites of a resize: the exposed old place in the fill color, and the region at its new size.
+function scaleSprites(m, v, fill) {
+  const [r0, c0, r1, c1] = m.region.bbox_px;
+  const [h, w] = [r1 - r0, c1 - c0];
+  const make = (width, height, paint) => {
+    const c = document.createElement("canvas");
+    c.width = Math.max(1, width); c.height = Math.max(1, height);
+    const ctx = c.getContext("2d");
+    const data = ctx.createImageData(c.width, c.height);
+    paint(new Uint32Array(data.data.buffer));
+    ctx.putImageData(data, 0, 0);
+    return c;
+  };
+  const rgba = (hex) => {
+    const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+    return ((255 << 24) | (b << 16) | (g << 8) | r) >>> 0;
+  };
+  const filled = m.filledBits;
+  const hole = fill ? make(w, h, (d) => { const c = rgba(fill); for (let i = 0; i < filled.length; i++) if (filled[i]) d[i] = c; }) : null;
+  const region = make(v.size[1], v.size[0], (d) => {
+    const own = rgba(m.color);
+    for (let i = 0; i < v.destFilled.length; i++) if (v.destFilled[i]) d[i] = v.colors[i] || own;
+  });
+  return { hole, region };
+}
+
+// Handle positions (artwork pixels, as [row, col] of the box edges) and their resize directions [dy, dx].
+function scaleHandles(box, all) {
+  const [r0, c0, r1, c1] = box;
+  const my = (r0 + r1) / 2, mx = (c0 + c1) / 2;
+  const corners = [[r0, c0, -1, -1], [r0, c1, -1, 1], [r1, c0, 1, -1], [r1, c1, 1, 1]];
+  const edges = [[r0, mx, -1, 0], [r1, mx, 1, 0], [my, c0, 0, -1], [my, c1, 0, 1]];
+  return all ? [...corners, ...edges] : corners;
+}
+
+// The handle under the pointer (within 9 screen px), or null.
+function scaleHandleAt(event) {
+  const s = ui.art;
+  const img = $("#art-image");
+  if (s.mode !== "move" || !s.move || s.moveDrag || !img?.naturalWidth) return null;
+  const box = s.scale ? scaleView(s.move, s.scale.size).box : s.move.region.bbox_px;
+  const r = img.getBoundingClientRect();
+  let best = null, bestDist = 9;
+  for (const [row, col, dy, dx] of scaleHandles(box, !s.scaleLock)) {
+    const x = r.left + (col / img.naturalWidth) * r.width, y = r.top + (row / img.naturalHeight) * r.height;
+    const dist = Math.hypot(event.clientX - x, event.clientY - y);
+    if (dist <= bestDist) { best = [dy, dx]; bestDist = dist; }
+  }
+  return best;
+}
+
+// A handle drag: the new size from the pointer's distance to the box centre (both sides move: around the centre).
+// Corners keep the proportions while "Keep proportions" is on (Shift resizes freely); edges change one side.
+function scaleFromPointer(event) {
+  const s = ui.art, d = s.scaleDrag, m = s.move;
+  const img = $("#art-image");
+  const r = img.getBoundingClientRect();
+  const py = ((event.clientY - r.top) / r.height) * img.naturalHeight, px = ((event.clientX - r.left) / r.width) * img.naturalWidth;
+  const [r0, c0, r1, c1] = m.region.bbox_px;
+  const [h, w] = [r1 - r0, c1 - c0];
+  const cy = (r0 + r1) / 2, cx = (c0 + c1) / 2;
+  let H = d.dir[0] ? Math.max(1, Math.round(2 * Math.abs(py - cy))) : d.start[0];
+  let W = d.dir[1] ? Math.max(1, Math.round(2 * Math.abs(px - cx))) : d.start[1];
+  const lock = s.scaleLock !== event.shiftKey;
+  if (lock) {
+    const f = d.dir[0] && d.dir[1] ? Math.max(H / h, W / w) : d.dir[0] ? H / h : W / w;
+    H = Math.max(1, Math.round(h * f)); W = Math.max(1, Math.round(w * f));
+  }
+  const limit = artPixels();
+  if (limit) { H = Math.min(H, limit.height); W = Math.min(W, limit.width); }
+  return [H, W];
+}
+
+// Typed percentages (the card's fields): a pending resize at that size, without re-rendering the fields.
+function scaleFromFields() {
+  const s = ui.art, m = s.move;
+  if (!m) return;
+  const [h, w] = boxSize(m.region.bbox_px);
+  const num = (id) => Number($(`#${id}`)?.value);
+  const pw = s.scaleLock ? num("art-scale-pct") : num("art-scale-w");
+  const ph = s.scaleLock ? pw : num("art-scale-h");
+  if (!(pw > 0 && ph > 0)) return;
+  const size = [Math.max(1, Math.round((h * ph) / 100)), Math.max(1, Math.round((w * pw) / 100))];
+  if (!s.scale && size[0] === h && size[1] === w) return;
+  const started = !s.scale;
+  s.scale = { size };
+  if (started) { render(); return; }  // the card switches to the resize card (Apply / Cancel)
+  refreshScaleCard();
+}
+
+// Live: the overlay and the size text and Apply state, without re-rendering the panel (keeps typing focus).
+function refreshScaleCard() {
+  drawArtOverlay();
+  const s = ui.art;
+  const card = $('[data-testid="art-scale-card"]');
+  if (!card || !s.scale) return;
+  const v = scaleView(s.move, s.scale.size);
+  const [h, w] = boxSize(s.move.region.bbox_px);
+  const sizeEl = card.querySelector('[data-testid="art-scale-size"]');
+  if (sizeEl) sizeEl.innerHTML = `<span>${swatch(s.move.color)} <strong>${v.size[1]} × ${v.size[0]} px</strong></span><span class="muted">was ${w} × ${h} px · ${scalePctText(v.size, [h, w])}</span>`;
+  const problem = scaleProblem(s, v);
+  const shown = problem && !needsFill(s, v) ? problem : null;  // the fill row already asks for the fill
+  const apply = card.querySelector('[data-testid="art-scale-apply"]');
+  if (apply) apply.disabled = !!problem || busy() || !!ui.artPending;
+  let p = card.querySelector('[data-testid="art-scale-problem"]');
+  if (shown && !p) { p = document.createElement("p"); p.className = "warn-text small"; p.dataset.testid = "art-scale-problem"; p.style.margin = "0"; apply?.parentElement.before(p); }
+  if (p) { if (shown) p.textContent = shown; else p.remove(); }
+  if (!!card.querySelector('[data-testid="art-scale-fill-status"]') !== v.exposed) {  // the fill choice appears / goes
+    const focused = document.activeElement?.id;
+    render();
+    if (focused) $(`#${focused}`)?.focus({ preventScroll: true });
+  }
+}
+
+async function artworkScaleApply() {
+  const s = ui.art, m = s.move;
+  if (!m || !s.scale || ui.artPending) return;
+  const v = scaleView(m, s.scale.size);
+  if (scaleProblem(s, v)) return;
+  const op = { op: "scale_region", at_px: m.at, size_px: v.size, ...(m.box ? { box_px: m.box } : {}),
+               ...(v.exposed && s.moveFill ? { fill: s.moveFill } : {}) };
+  // The region's pixel nearest the new box centre: the resized region is selected again there.
+  const [H, W] = v.size;
+  let at = null, best = Infinity;
+  for (let i = 0; i < H; i++) for (let j = 0; j < W; j++) {
+    if (!v.destRegion[i * W + j]) continue;
+    const d = (i - H / 2) ** 2 + (j - W / 2) ** 2;
+    if (d < best) { best = d; at = [v.box[0] + i, v.box[1] + j]; }
+  }
+  const fill = s.moveFill, lock = s.scaleLock;
+  if (!(await artworkAdd(op))) return;  // refused: the resize stays pending as it was
+  const b = ui.art.box;
+  if (b && !(at[0] >= b[0] && at[0] < b[2] && at[1] >= b[1] && at[1] < b[3])) ui.art.box = null;
+  ui.art.moveFill = fill;
+  ui.art.scaleLock = lock;
+  await artworkMoveSelect(at, true);
+}
+
+function scaleCancel() {
+  ui.art.scale = null;
+  ui.art.scaleDrag = null;
+  render();
+  artNotice("Resize cancelled: nothing changed.");
 }
 
 async function artworkChoose(color, source, sampled = null) {
@@ -2701,7 +3524,9 @@ function inspCauseHtml(d, issue) {
   if (!f) return "";
   const tag = f.cause === "image" ? "Image detail" : "Layer planner";
   const tip = f.cause === "image"
-    ? "The processed image itself is narrower than the threshold here: every layer in front of this color needs an opening this small. Changing the image is the usual fix."
+    ? (f.role === "material"
+      ? "The processed image itself is narrower than the threshold here, and this material follows it. Changing the image is the usual fix."
+      : "The processed image itself is narrower than the threshold here: every layer in front of this color needs an opening this small. Changing the image is the usual fix.")
     : "The image is wide enough here (or nothing of it shows through): the narrow shape comes from how the planner split the image into layers.";
   let reveals = "";
   if (f.regions?.length) {
@@ -2779,6 +3604,10 @@ function issuesPanel() {
   const kinds = [...new Set(here.map((i) => i.kind))].map((k) => [k, here.find((i) => i.kind === k).title]);
   const sevs = SEV_ORDER.filter((s) => here.some((i) => i.severity === s)).map((s) => [s, s]);
   const statuses = REVIEW_STATES.map(([s, l]) => [s, `${l} (${here.filter((i) => (i.review?.state || "needs_review") === s).length})`]);
+  // Filters only where they can narrow the list: more than one type, severity or review status here (or one set).
+  const usedStatuses = new Set(here.map((i) => i.review?.state || "needs_review")).size;
+  const filtersUseful = here.length > 1 && (kinds.length > 1 || sevs.length > 1 || usedStatuses > 1)
+    || Boolean(ui.insp.kind || ui.insp.severity || ui.insp.status);
   const dual = Boolean(shown && shown.key !== "artwork" && d.images.some((i) => i.key === "artwork"));
   const index = issue ? list.indexOf(issue) : -1;
   const hasDraft = Boolean(ui.state.draft && d.has_review);
@@ -2853,6 +3682,7 @@ function issuesPanel() {
         : `The sheets changed: the locations shown are from before the change. ${ui.issuesLoading ? "Re-checking…" : "They are checked again shortly."}`}</div>` : ""}
       ${stale.map((s) => `<div class="banner warn small" data-testid="insp-source-stale"><strong>${esc(s.label)}</strong> is out of date: ${esc(s.stale_reason || "re-check")}.</div>`).join("")}
       ${reviewNotes.length ? `<div class="banner info small" data-testid="insp-review-notes">${reviewNotes.map(esc).join("<br>")}</div>` : ""}
+      ${hasDraft ? printabilityLine(d) : ""}
       <div class="insp-chips" role="tablist" aria-label="Layer" data-testid="insp-layers">${chips}</div>
       <div class="insp-grid ${dual ? "dual" : ""}">
         <div class="insp-main">
@@ -2877,14 +3707,16 @@ function issuesPanel() {
             <span><i class="lg-issue"></i>issue</span><span><i class="lg-revealed"></i>revealed through it</span><span><i class="lg-region"></i>image region</span></span>` : "<span></span>"}${zoomBar("insp")}</div>
         </div>
         <div class="stack insp-side" style="gap:8px">
-          ${here.length ? `<div class="row insp-filters">
+          ${filtersUseful ? `<div class="row insp-filters">
             <select id="insp-kind" data-testid="insp-filter-kind" aria-label="Type"><option value="">All types</option>${options(kinds, ui.insp.kind)}</select>
             <select id="insp-severity" data-testid="insp-filter-severity" aria-label="Severity"><option value="">All severities</option>${options(sevs, ui.insp.severity)}</select>
             <select id="insp-status" data-testid="insp-filter-status" aria-label="Review status"><option value="">All statuses</option>${options(statuses, ui.insp.status)}</select>
-            <span class="insp-nav"><button class="tool-btn small" data-action="insp-step" data-step="-1" data-testid="insp-prev" aria-label="Previous issue" ${list.length ? "" : "disabled"}>◀</button>
+            ${list.length > 1 ? `<span class="insp-nav"><button class="tool-btn small" data-action="insp-step" data-step="-1" data-testid="insp-prev" aria-label="Previous issue" ${list.length ? "" : "disabled"}>◀</button>
             <span class="small" data-testid="insp-position">${index >= 0 ? index + 1 : "–"} / ${list.length}</span>
-            <button class="tool-btn small" data-action="insp-step" data-step="1" data-testid="insp-next" aria-label="Next issue" ${list.length ? "" : "disabled"}>▶</button></span>
-          </div>` : ""}
+            <button class="tool-btn small" data-action="insp-step" data-step="1" data-testid="insp-next" aria-label="Next issue" ${list.length ? "" : "disabled"}>▶</button></span>` : ""}
+          </div>` : list.length > 1 ? `<div class="row insp-filters"><span class="insp-nav"><button class="tool-btn small" data-action="insp-step" data-step="-1" data-testid="insp-prev" aria-label="Previous issue">◀</button>
+            <span class="small" data-testid="insp-position">${index >= 0 ? index + 1 : "–"} / ${list.length}</span>
+            <button class="tool-btn small" data-action="insp-step" data-step="1" data-testid="insp-next" aria-label="Next issue">▶</button></span></div>` : ""}
           ${card}
           ${list.length ? `<ul class="insp-list" data-testid="insp-list">${rows}</ul>` : ""}
         </div>
@@ -3195,11 +4027,10 @@ function reviewBar() {
     : `<span class="small"><span class="no">✗</span> Replay differs: ${esc(v.differences.join(", "))}</span>`) : "";
   const exportOk = ok && !ui.state.artwork?.differs_from_planned && !unsavedArt();
   const why = unsavedArt() ? "Save or discard the unsaved artwork changes first" : ui.state.artwork?.differs_from_planned
-    ? "The artwork was edited after these sheets were planned" : ok ? "Export STEP/STL for every layer" : "Invalid drafts cannot be exported";
+    ? "The artwork was edited after these layers were planned" : ok ? "Export STEP/STL for every layer" : "Invalid layers cannot be exported";
   return `<div class="review-bar" data-testid="review-bar">
     <div class="review-bar-status">
       ${badge(ok ? "ok" : "bad", ok ? "Valid" : "Invalid")}
-      <span class="small muted">${d.sheets.length} layers · ${fmt(d.total_height_mm)} mm stack${userEdits(d).length ? ` · ${userEdits(d).length} edit${userEdits(d).length === 1 ? "" : "s"}` : ""}${userEdits(d).length < d.edits.length ? " · cutouts auto-widened" : ""}</span>
       ${ui.state.record.candidate ? `<span class="small muted" data-testid="review-candidate" data-candidate="${esc(ui.state.record.candidate)}" title="${esc(`Planner: ${ui.state.record.candidate}`)}"><strong>${esc(candLabel(ui.state.record.candidate))}</strong> · <a href="#" data-action="tab" data-tab="proposal" data-focus="candidates" data-testid="review-to-candidates">Compare candidates</a></span>` : ""}
       ${acceptBadge()}
       ${ui.switchNotice?.candidate === ui.state.record.candidate ? `<span class="small ok-text" data-testid="switch-notice">✓ Switched from ${esc(candLabel(ui.switchNotice.previous))}${ui.switchNotice.saved ? " (its review is saved)" : ""}</span>` : ""}
@@ -3207,11 +4038,10 @@ function reviewBar() {
     <div class="review-bar-actions">
       ${visibleChange ? `<button class="tool-btn attention tip" data-action="propose-op" data-op='${esc(JSON.stringify({ op: "accept_artwork" }))}' ${dis}
         data-tip="Only for an intended visible change: the current front view becomes the reviewed artwork">Accept front view as artwork…</button>` : ""}
-      ${d.edits.length ? `<button class="tool-btn tip" data-action="undo" ${dis} data-tip="${isWiden(d.edits[d.edits.length - 1]) ? "Restore the layers as they were before the widening" : "Undo the last layer edit"}">${ICON.undo}<span>${isWiden(d.edits[d.edits.length - 1]) ? "Undo widening" : "Undo last edit"}</span></button>` : ""}
+      ${d.edits.length ? `<button class="tool-btn tip" data-action="undo" data-testid="review-undo" ${dis} data-tip="${esc(`Undo: ${isWiden(d.edits[d.edits.length - 1]) ? "the cutout widening" : `edit #${d.edits.length} (${d.edits[d.edits.length - 1].op.op})`}`)}">${ICON.undo}<span>Undo last edit</span></button>` : ""}
       ${editArtworkButton("tool-btn")}
       <span class="divider" aria-hidden="true"></span>
       ${ui.state.artwork?.differs_from_planned ? `<button class="primary" data-action="art-replan" data-testid="review-replan" ${unsavedArt() ? 'disabled title="Save or discard the artwork changes first"' : dis}>Plan sheets from the edited artwork</button>` : ""}
-      <button class="tool-btn ghost" data-action="tab" data-tab="printability">Printability →</button>
       <button class="${ui.state.artwork?.differs_from_planned ? "" : "primary"}" data-action="tab" data-tab="kit" ${exportOk ? "" : "disabled"} title="${esc(why)}">Build print kit →</button>
     </div>
     ${verified ? `<div class="review-bar-note">${verified} <span class="muted small">(${esc(v.checked_utc)})</span></div>` : ""}
@@ -3312,6 +4142,14 @@ function describeOp(op) {
   return op.op === "accept_artwork" ? "Accept the current front view as the reviewed artwork" : op.op;
 }
 
+// The minimum widths the current layers were planned and checked with (project setting, D-V3-058).
+function limitMm(kind) {
+  const t = ui.state.thresholds;
+  const used = t?.planned || t;
+  const v = used?.[kind === "material" ? "material_width_mm" : "cutout_width_mm"];
+  return v == null ? (kind === "material" ? "1.2" : "0.8") : String(+Number(v).toFixed(2));
+}
+
 function validationPanel() {
   const v = ui.state.draft.validation;
   const status = ui.state.draft.status;
@@ -3319,7 +4157,7 @@ function validationPanel() {
   const hints = v.failures.map((f) => {
     let hint = "";
     if (/reconstruction differs/.test(f)) hint = "The front view no longer matches the reviewed artwork. Undo the edit, or accept the front view if the change is intended.";
-    else if (/sheet checks failed/.test(f)) hint = "A sheet breaks a physical rule (one 4-connected piece, material at least 1.2 mm wide, complete perimeter). Sheets are not edited here: undo the earlier layer edits, or change the artwork or the plan settings and plan again. Not every sheet problem can be solved in the artwork.";
+    else if (/sheet checks failed/.test(f)) hint = `A layer breaks a physical rule (one 4-connected piece, material at least ${limitMm("material")} mm wide, complete perimeter). Layers are not edited here: undo the earlier layer edits, or change the artwork or the plan settings and plan again. Not every layer problem can be solved in the artwork.`;
     else if (/visible masks disagree/.test(f)) hint = "Visible regions do not match the front view; undo the last edit.";
     return `<li><strong>${esc(f)}</strong>${hint ? `<br><span class="muted">${esc(hint)}</span>` : ""}</li>`;
   }).join("");
@@ -3350,7 +4188,7 @@ function validationPanel() {
         <dt>Repeated colors</dt><dd>${(v.repeated_colors || []).map((h) => swatch(h)).join(" ") || "none"}</dd>
       </dl>
       <details data-section="per-sheet" ${openAttr("per-sheet", false)}><summary>Per-layer checks</summary>
-        <div class="table-wrap"><table><thead><tr><th>Layer (front first)</th><th>Pass</th><th>4-connected</th><th>Width ≥ 1.2 mm</th><th>Perimeter</th><th>Visible ⊂ material</th><th>Islands</th><th>Exact geometry</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="table-wrap"><table><thead><tr><th>Layer (front first)</th><th>Pass</th><th>4-connected</th><th>Width ≥ ${limitMm("material")} mm</th><th>Perimeter</th><th>Visible ⊂ material</th><th>Islands</th><th>Exact geometry</th></tr></thead><tbody>${rows}</tbody></table></div>
       </details>
     </div>
   </details>`;
@@ -3368,7 +4206,7 @@ function wideningPanel() {
   const dis = busy() ? "disabled" : "";
   const runBtn = `<button class="small ${s ? "ghost" : ""}" data-action="widen" ${busy() || !w.can_run ? "disabled" : ""} data-testid="widen-run"
       title="${w.can_run ? "Widen the narrow cutouts of the current layers (logged as one edit)" : "Nothing changed since the last widening, or the layers are invalid"}">${s ? "Widen new cutouts" : "Widen narrow cutouts"}</button>`;
-  const what = "Cutouts narrower than 0.8 mm are widened by up to 0.35 mm per side into material that the layers in front already hide.";
+  const what = `Cutouts narrower than ${limitMm("cutout")} mm are widened by up to 0.35 mm per side into material that the layers in front already hide.`;
   if (!s) {  // off, not run, or nothing could be widened
     const state = notApplied ? "Not applied" : w.enabled === false ? "Off" : "Not run";
     const text = notApplied ? (notApplied.status === "NO_CHANGE" ? "No narrow cutout could be widened into hidden material." : notApplied.reason || notApplied.status)
@@ -3411,7 +4249,7 @@ function wideningPanel() {
   // Structural validation and printability are different questions: valid layers can still carry print risks.
   const checks = valid == null ? "" : `<div class="widen-check ${valid ? "ok" : "bad"}" data-testid="widen-validation">
       <strong>${valid ? "✓ Structural checks passed" : "✗ Structural checks failed"}</strong>
-      <span class="small muted">${valid ? "Every layer is still one connected piece with material at least 1.2 mm wide." : "See Validation; undo the widening to restore the planned layers."}</span></div>`;
+      <span class="small muted">${valid ? `Every layer is still one connected piece with material at least ${limitMm("material")} mm wide.` : "See Validation; undo the widening to restore the planned layers."}</span></div>`;
   const remaining = !measured ? `<div class="widen-check neutral small" data-testid="widen-remaining">Print risks after widening were not measured; see Issues.</div>`
     : a > 0 ? `<div class="widen-check warn" data-testid="widen-remaining"><strong>${fmt(a)} risky cutout${a === 1 ? "" : "s"} remain${a === 1 ? "s" : ""}</strong>
         <span class="small muted">at ${fmt(s.after.places)} place${s.after.places === 1 ? "" : "s"}: still narrower than recommended for printing (print risks, not validation errors).</span>
@@ -3536,15 +4374,15 @@ function sheetPanel(sheet) {
       <div class="settings-rim">
         <div class="row small"><label class="check"><input type="checkbox" id="p-rim" ${sheet.rim ? "checked" : ""}> Raised rim</label>
           <span class="muted">${sheet.rim ? `${fmt(sheet.rim.width_mm)} × ${fmt(sheet.rim.total_height_mm)} mm${rimOnAll ? " · all layers" : ""}` : "off"}</span>
-          ${infoTip("Optional raised border on the shared 12.5 mm perimeter band. Off by default and never required. With all layers the setting is one edit (one undo step).")}</div>
+          <span data-testid="rim-tip">${infoTip(rimTip(sheet))}</span></div>
         <label class="check small"><input type="checkbox" id="p-rim-all" data-testid="rim-all" ${ui.rimAll ? "checked" : ""}> All ${sheets.length} layers</label>
-        <div class="field-row"><label for="p-rim-w">Width</label><span><input type="number" id="p-rim-w" value="${sheet.rim ? sheet.rim.width_mm : 6}" min="0.5" max="12.5" step="0.5"> mm</span></div>
+        <div class="field-row"><label for="p-rim-w">Width</label><span><input type="number" id="p-rim-w" value="${sheet.rim ? sheet.rim.width_mm : draftBand() != null ? mmFloor2(Math.min(6, draftBand())) : 6}" min="0.5" ${draftBand() != null ? `max="${mmFloor2(draftBand())}"` : ""} step="0.5"> mm</span></div>
         <div class="field-row"><label for="p-rim-h">Height</label><span><input type="number" id="p-rim-h" value="${sheet.rim ? sheet.rim.total_height_mm : r3(Math.max(...sheets.map((s) => s.thickness_mm)) + 0.8)}" min="0.2" step="0.2"> mm</span></div>
         <button class="small" data-action="rim" ${dis}>Apply rim</button>
       </div>
     </details>
     <details class="inspector-section" data-section="details" ${openAttr("details")}>
-      <summary><h4>Details</h4></summary>
+      <summary><h4>Technical details</h4></summary>
       <dl class="kv small">
         <dt>Stable id</dt><dd><code>${esc(sheet.id)}</code></dd>
         <dt>Order</dt><dd>${index} from back · ${fromFront} from front</dd>
@@ -3577,8 +4415,9 @@ function historyPanel() {
       ${items ? `<ul class="history">${items}</ul>` : '<p class="small muted" style="margin:0">No layer edits.</p>'}
       <div class="row">
         <button class="small ghost" data-action="revert" data-keep="0" ${d.edits.length && !busy() ? "" : "disabled"}>Revert to base</button>
-        <button class="small ghost tip" data-action="verify" ${dis} data-tip="Replay the saved edit log from the base and compare">Verify save/reload</button>
       </div>
+      <details class="small" data-section="history-tech" ${openAttr("history-tech")}><summary>Technical details</summary>
+        <button class="small ghost tip" data-action="verify" ${dis} data-tip="Replay the saved edit log from the base and compare">Verify save/reload</button></details>
     </div>
   </details>`;
 }
@@ -3689,13 +4528,17 @@ function onLayerKey(event) {
 }
 
 // ----------------------------------------------------------------------- printability
-function processForm(prefix) {
+function processForm(prefix, printer = null) {
   const presets = ui.info?.process_presets || [];
   const p = ui.process;
+  const fromPrinter = printer ? { bed_x_mm: printer.bed_mm[0], bed_y_mm: printer.bed_mm[1], max_z_mm: printer.max_z_mm } : {};
   return `<div class="subpanel stack" data-testid="process-form">
-    <div class="spread"><h4 style="margin:0">Printer / process</h4>
+    <div class="spread"><h4 style="margin:0">Printer / process ${infoTip("Values of your printer and slicer settings. They only feed the printability estimate (and the bed size); they do not change the layers. The planner's own limits are under Plan → Physical limits.")}</h4>
       <label class="check small">Preset <select data-action="preset" id="${prefix}-preset">${presets.map((x, i) => `<option value="${i}" ${x.name === p.name && x.source === p.source ? "selected" : ""}>${esc(x.file || "built-in default")} (${esc(x.name)})</option>`).join("")}</select></label></div>
-    <div class="form-grid">${PROCESS_FIELDS.map(([k, label]) => `<label class="field"><span>${esc(label)}</span><input type="number" step="any" min="0" data-process="${k}" value="${esc(p[k])}"></label>`).join("")}</div>
+    <div class="form-grid">${PROCESS_FIELDS.map(([k, label]) => k in fromPrinter
+      ? `<label class="field"><span>${esc(label)}</span><input type="number" value="${esc(fromPrinter[k])}" disabled title="${esc(`From the printer: ${printer.model}`)}"></label>`
+      : `<label class="field"><span>${esc(label)}</span><input type="number" step="any" min="0" data-process="${k}" value="${esc(p[k])}"></label>`).join("")}</div>
+    ${printer ? `<p class="small muted" style="margin:0">Bed from the printer: ${esc(printer.model)}.</p>` : ""}
     <p class="small ${String(p.source).startsWith("ASSUMPTION") ? "" : "muted"}">${String(p.source).startsWith("ASSUMPTION") ? badge("warn", "assumption") + " " : ""}${esc(p.source)}</p>
   </div>`;
 }
@@ -3717,32 +4560,28 @@ function findingsTable(findings, locate = true) {
       ${locate ? `<td>${f.at_mm ? `<button class="small" data-action="locate" data-sheet="${esc(f.sheet_id)}" data-x="${f.at_mm[0]}" data-y="${f.at_mm[1]}">Locate</button>` : ""}</td>` : ""}</tr>`).join("")}</tbody></table></div>`;
 }
 
-function printabilityView() {
+// The printability estimate in Review (decision A): which check the located risks come from, a run for the
+// printer chosen on Export, the layer maps of the saved estimate and the way to another sheet size.
+function printabilityLine(d) {
   const est = ui.state.printability;
-  const valid = ui.state.draft.status.printable;
-  const findings = est ? est.features.filter((f) => f.severity !== "INFO") : [];
-  const info = est ? est.features.filter((f) => f.severity === "INFO") : [];
-  return `<div class="panel stack">
-    <div class="spread"><h2>Check printability ${infoTip("Measures every opening, slot, gap and thin material of the current layers' exact export geometry against the printer parameters, plus build volume and layer quantization. Geometry is never changed: problems are reported for you to decide.")}</h2>${badge("outline", "estimate · not a slicer · not a print")}</div>
-    <details class="section subtle" data-section="est-process" ${openAttr("est-process")}>
-      <summary><h4 style="margin:0">Printer &amp; process</h4><span class="small muted">${esc(ui.process.name)}${String(ui.process.source).startsWith("ASSUMPTION") ? " · generic defaults" : ""}</span></summary>
-      <div class="section-body">${processForm("est")}</div></details>
-    <div class="row"><button class="${est && !est.stale ? "" : "primary"}" data-action="run-printability" ${busy() ? "disabled" : ""}>${est ? "Check again" : "Check printability"}</button>
-      ${valid ? "" : '<span class="small muted">The layers are invalid; the check still runs, but the print kit will refuse them.</span>'}</div>
-  </div>
-  ${est ? `<div class="panel stack" data-testid="printability-result">
-    <div class="spread"><h3 style="margin:0">Result ${badge(est.status === "NO_RISKS_FOUND" ? "ok" : est.status === "RISKS_REPORTED" ? "warn" : "bad", fdmLabel(est.status))} ${est.stale ? badge("warn", "out of date: the layers changed") : ""}</h3>
-      <span class="small muted">${esc(est.process.name)} · ${esc(localTime(est.checked_utc))}</span></div>
-    <p class="small">${est.counts.UNSUPPORTED} unsupported · ${est.counts.RISK} risk · ${est.counts.INFO} info ${infoTip(`${est.basis}.`)}</p>
-    ${!est.stale && valid && !ui.state.artwork?.differs_from_planned && !unsavedArt() ? `<div class="row"><button class="primary" data-action="tab" data-tab="kit" data-testid="printability-next">Build print kit →</button>${est.counts.UNSUPPORTED || est.counts.RISK ? '<span class="small muted">or review the findings in Issues below first</span>' : ""}</div>` : ""}
-    ${findings.length ? `<p class="small" style="margin:0"><a href="#" data-action="tab" data-tab="proposal" data-testid="to-resize">Try another sheet size (Physical size) →</a></p>` : ""}
-    <details class="small" data-testid="findings-table"><summary>Findings table (${findings.length})</summary>${findingsTable(findings)}</details>
-    ${info.length ? `<details><summary>${info.length} informational item(s)</summary>${infoList(info)}</details>` : ""}
-    <details class="section subtle" data-section="est-maps" ${openAttr("est-maps", findings.length > 0)}>
-      <summary><h4 style="margin:0">Layer maps</h4><span class="small muted">${est.map_urls.length} map${est.map_urls.length === 1 ? "" : "s"} · <span class="legend"><span><i style="background:#ff8c00"></i>risk</span><span><i style="background:#ff0000"></i>unsupported</span></span></span></summary>
-      <div class="section-body"><div class="gallery compact">${mapsFrontFirst(est.map_urls).map(([u, label, file]) => `<figure><img class="img" src="${esc(u)}" alt="${esc(label)} printability map" loading="lazy" title="${esc(file)}"><figcaption>${esc(label)}</figcaption></figure>`).join("")}</div></div></details>
-  </div>` : ""}
-  ${est ? issuesPanel() : ""}`;
+  const p = kitPrinter();
+  const current = est && !est.stale;
+  const geo = d.sources.find((x) => x.id === "geometry_check");
+  const cls = !current ? "neutral" : est.status === "NO_RISKS_FOUND" ? "ok" : est.status === "RISKS_REPORTED" ? "warn" : "bad";
+  const state = current ? `${badge(cls, fdmLabel(est.status))} <span class="muted">${esc(est.process.name)} · ${esc(localTime(est.checked_utc))}</span>`
+    : `<span class="muted">${est ? "The layers changed after the last estimate; " : ""}${esc(geo ? geo.label.replace("Geometry check of these sheets", "measured on these layers") : "not estimated yet")}</span>`;
+  const risks = current ? est.counts.UNSUPPORTED + est.counts.RISK : d.issues.filter((i) => ["UNSUPPORTED", "RISK"].includes(i.severity)).length;
+  const maps = current && est.map_urls?.length ? `<details class="small" data-section="est-maps" ${openAttr("est-maps")}>
+      <summary>Layer maps (${est.map_urls.length}) · <span class="legend"><span><i style="background:#ff8c00"></i>risk</span><span><i style="background:#ff0000"></i>unsupported</span></span></summary>
+      <div class="gallery compact">${mapsFrontFirst(est.map_urls).map(([u, label, file]) => `<figure><img class="img" src="${esc(u)}" alt="${esc(label)} printability map" loading="lazy" title="${esc(file)}"><figcaption>${esc(label)}</figcaption></figure>`).join("")}</div></details>` : "";
+  return `<div class="subpanel stack est-line" data-testid="printability-line">
+    <div class="row"><strong>Printability</strong> ${state}
+      <span class="small muted">(estimate, not a slicer) ${infoTip("Measures every opening, slot, gap and thin material of the layers' exact export geometry against the printer, plus build volume and layer quantization. Geometry is never changed: problems are listed here for you to decide.")}</span>
+      <span class="est-actions"><button class="small ${current ? "" : "primary"}" data-action="run-printability" data-testid="run-printability" ${busy() ? "disabled" : ""}>${current ? "Check again" : "Check printability"}</button>
+        <span class="small muted">for ${esc(p ? p.model : ui.process.name)} · <a href="#" data-action="printer-settings" data-testid="change-printer">change printer</a></span></span></div>
+    ${risks ? `<p class="small" style="margin:0"><a href="#" data-action="tab" data-tab="proposal" data-testid="to-resize">Try another sheet size (Physical size) →</a></p>` : ""}
+    ${maps}
+  </div>`;
 }
 
 // Printability maps in Review-layers order (front first), named by layer; the file name stays in the tooltip.
@@ -3761,19 +4600,24 @@ function infoList(items) {
 }
 
 // --------------------------------------------------------------------------------- kit
+// Export (UX stage 1, 2026-11-22): the latest kit first, with one download, the Bambu Studio file and the guide;
+// one row of checks; its details folded.  The build form is the main action until a kit matches the layers
+// (shown above an out-of-date kit), otherwise it is folded below the kit.  Earlier kits are compact rows.
+const kitNeeded = (kit) => !kit || kit.stale || kit.status.cad !== "CAD_VALID" || kit.missing_files.length > 0;
+
 function kitView() {
   const kits = ui.state.kits || [];
   const latest = kits[0];
-  // With a kit, the creation form stays folded behind "+ New Print Kit" (top right) until asked for.
-  const open = !latest || ui.kitBuildOpen;
-  const needed = latest && (latest.stale || latest.status.cad !== "CAD_VALID");
+  const needed = kitNeeded(latest);
   return `${kitNotice()}
-    ${latest ? `<div class="kit-toolbar"><button class="${needed && !open ? "primary" : ""}" data-action="toggle-kit-build" data-testid="kit-new" aria-expanded="${open}">+ New Print Kit</button></div>` : ""}
-    ${open ? kitBuildPanel(latest) : ""}
+    ${needed ? kitBuildPanel(latest) : ""}
     ${latest ? kitCard(latest, true) : ""}
+    ${latest && !needed ? `<details class="panel section kit-build-more" data-section="kit-build" data-testid="kit-new" ${openAttr("kit-build")}>
+      <summary><h3>Build a new print kit</h3><span class="small muted">printer · Bambu Studio project · display frame</span></summary>
+      <div class="section-body">${kitBuildForm(latest)}</div></details>` : ""}
     ${kits.length > 1 ? `<section class="kit-earlier" data-testid="kit-earlier">
-      <h3>Earlier kits <span class="muted small">(${kits.length - 1}) · each one can be downloaded or deleted on its own</span></h3>
-      ${kits.slice(1).map((k) => kitCard(k, false)).join("")}
+      <h3>Earlier kits <span class="muted small">(${kits.length - 1})</span></h3>
+      <div class="kit-rows">${kits.slice(1).map((k) => kitRow(k)).join("")}</div>
     </section>` : ""}`;
 }
 
@@ -3816,58 +4660,106 @@ function kitReadiness() {
   return `<div class="ready-row" data-testid="kit-readiness">${chips.join("")}</div>`;
 }
 
+// Shown above the kit while a kit is needed (none yet, out of date, problems).
 function kitBuildPanel(latest) {
-  const valid = ui.state.draft.status.printable && !ui.state.artwork?.differs_from_planned && !unsavedArt();
-  // The build form is the main action until a kit matches the current draft; then it folds away.
-  const needed = !latest || latest.stale || latest.status.cad !== "CAD_VALID";
-  return `<section class="panel kit-build" data-testid="kit-build">
+  const reason = !latest ? "STEP and STL for every layer, checked by reopening them"
+    : latest.stale ? "The layers changed after the latest kit." : "The latest kit has problems.";
+  return `<section class="panel kit-build-panel">
     <div class="spread"><h3 style="margin:0">${latest ? "Build a new print kit" : "Build the print kit"}</h3>
-      <span class="small muted">${latest ? (latest.stale ? "the layers changed after the latest kit" : "printer/process settings, optional Bambu Studio project") : "STEP + STL for every sheet"} ${infoTip("Exports with the approved CAD pipeline, reopens every file, compares artwork, reviewed stack, exported geometry and reopened CAD, runs the FDM estimate and writes a guide and checksums. No frame, housing or glue is added; the rim stays optional. A new kit never replaces an earlier one.")}</span></div>
-    <div class="stack" style="margin-top:12px">
-      <details class="section subtle" data-section="kit-process" ${openAttr("kit-process")}>
-        <summary><h4 style="margin:0">Printer &amp; process</h4><span class="small muted">${esc(ui.process.name)}${String(ui.process.source).startsWith("ASSUMPTION") ? " · generic defaults" : ""}</span></summary>
-        <div class="section-body">${processForm("kit")}</div></details>
-      ${bambuOption()}
-      <div class="row">${kitReadiness()}<button class="${needed ? "primary" : ""}" data-action="build-kit" ${valid && !busy() ? "" : "disabled"}>${latest ? "Build new print kit" : "Build print kit"}</button></div>
-    </div>
+      <span class="small muted">${esc(reason)} ${infoTip("Exports with the approved CAD pipeline, reopens every file, compares artwork, reviewed stack, exported geometry and reopened CAD, runs the printability estimate and writes a guide and checksums. No frame, housing or glue is added unless you turn on the display frame; the rim stays optional. A new kit never replaces an earlier one.")}</span></div>
+    <div style="margin-top:12px">${kitBuildForm(latest)}</div>
   </section>`;
 }
 
-function bambuOption() {
-  const env = ui.info?.bambu;
-  if (!env) return "";
-  const printer = ui.bambuPrinter || env.default_printer;
-  const found = env.profiles
-    ? `Bambu Studio presets ${esc(env.profiles_version)} found${env.bambu_studio ? `; Bambu Studio ${esc(env.bambu_studio_version || "")} will load and slice the project to check it` : "; Bambu Studio itself not found, so the project cannot be checked here (experimental)"}.`
-    : "Bambu Studio is not installed here: its presets are needed to write the project settings, so no project will be written.";
-  return `<div class="subpanel stack" data-testid="bambu-option">
-    <label class="check"><input type="checkbox" id="kit-bambu" data-testid="bambu-3mf" ${ui.bambu ? "checked" : ""}> Also write a Bambu Studio project (.3mf): one plate per sheet, in stack order</label>
-    ${ui.bambu ? `<label class="field"><span>Bambu printer</span><select id="kit-bambu-printer" ${ui.bambu ? "" : "disabled"}>${env.printers.map((p) => `<option value="${esc(p.preset)}" ${p.preset === printer ? "selected" : ""}>${esc(p.model)} (${fmt(p.bed_mm[0])} × ${fmt(p.bed_mm[1])} mm)</option>`).join("")}</select></label>` : ""}
-    ${ui.bambu ? `<p class="small muted">${found} Sheets that do not fit the printer's printable area are reported and no project is written. No AMS is assumed: each plate uses one filament. STEP/STL files are unchanged.</p>` : ""}
+function kitBuildForm(latest) {
+  const valid = ui.state.draft.status.printable && !ui.state.artwork?.differs_from_planned && !unsavedArt();
+  const p = kitPrinter();
+  return `<div class="stack kit-build-form" data-testid="kit-build">
+    ${printerOption()}
+    ${frameOption()}
+    <details class="section subtle" data-section="kit-process" data-testid="kit-advanced" ${openAttr("kit-process")}>
+      <summary><h4 style="margin:0">Printer settings</h4><span class="small muted">${esc(ui.process.name)}${String(ui.process.source).startsWith("ASSUMPTION") ? " · generic defaults" : ""}${p ? ` · bed from ${esc(p.model)}` : ""}</span></summary>
+      <div class="section-body">${processForm("kit", p)}</div></details>
+    <div class="row">${kitReadiness()}<button class="${kitNeeded(latest) ? "primary" : ""}" data-action="build-kit" ${valid && !busy() ? "" : "disabled"}>${latest ? "Build new print kit" : "Build print kit"}</button></div>
   </div>`;
 }
 
-// Kit headline: what the user can do with this kit right now.
-function kitHeadline(kit) {
-  if (kit.missing_files.length) return ["bad", "!", "Kit incomplete", "Some files of this kit are missing on disk (an earlier delete may have been interrupted). Delete it again or build a new kit."];
-  if (kit.status.cad !== "CAD_VALID") return ["bad", "!", "Kit has CAD problems", "The exported files did not pass the CAD checks; do not print them."];
-  if (kit.stale) return ["warn", "!", "Kit out of date", "The draft changed after this kit was built. Build a new kit before printing."];
-  return ["ok", "✓", "Print Kit Ready", "STEP and STL files for every sheet, verified by reopening them. Download the kit and follow the assembly guide."];
+// The printer: one choice for the kit.  A Bambu printer sets the bed (printability estimate, frame build volume and
+// the .3mf placement) and turns the Bambu Studio project on by default; "Other printer" uses the bed in Advanced
+// settings.  Never preselected from installed software: the last choice is remembered in this browser only.
+const PRINTER_STORE = "layerforge.kit-printer";
+function loadKitPrinter() {
+  try { return localStorage.getItem(PRINTER_STORE) || ""; } catch { return ""; }
+}
+function kitPrinter() {
+  const env = ui.info?.bambu;
+  if (ui.kitPrinter == null) ui.kitPrinter = loadKitPrinter();
+  return (ui.kitPrinter && env?.printers?.find((p) => p.preset === ui.kitPrinter)) || null;
+}
+const kitBambuOn = () => Boolean(kitPrinter() && ui.info?.bambu?.profiles && ui.bambu !== false);
+
+function printerOption() {
+  const env = ui.info?.bambu;
+  if (!env?.printers?.length) return "";
+  const p = kitPrinter();
+  const tip = env.profiles
+    ? `One plate per layer in stack order, plus the display frame when it fits the printer. Bambu Studio presets ${env.profiles_version} found${env.bambu_studio ? `; Bambu Studio ${env.bambu_studio_version || ""} loads and slices the project to check it` : "; Bambu Studio itself was not found, so the project cannot be checked here (experimental)"}. Layers that do not fit the printable area are reported and no project is written. No AMS is assumed: each plate uses one filament. STEP/STL files are unchanged.`
+    : "";
+  return `<div class="subpanel stack" data-testid="printer-option">
+    <div class="row printer-row"><label class="field"><span>Printer</span><select id="kit-printer" data-testid="kit-printer">
+      <option value="" ${p ? "" : "selected"}>Other printer (bed size in Printer settings)</option>
+      ${env.printers.map((x) => `<option value="${esc(x.preset)}" ${p?.preset === x.preset ? "selected" : ""}>${esc(x.model)} (${fmt(x.bed_mm[0])} × ${fmt(x.bed_mm[1])} mm)</option>`).join("")}
+    </select></label>
+    ${p ? `<label class="check"><input type="checkbox" id="kit-bambu" data-testid="bambu-3mf" ${kitBambuOn() ? "checked" : ""} ${env.profiles ? "" : "disabled"}> Bambu Studio project (.3mf)${env.profiles ? ` ${infoTip(tip)}` : ""}</label>
+      ${env.profiles ? "" : '<span class="small muted" data-testid="bambu-unavailable">Needs Bambu Studio installed on this computer (its printer presets go into the project).</span>'}` : ""}
+    </div>
+  </div>`;
 }
 
+// The process values sent with the kit (and the frame check): the bed comes from the chosen Bambu printer.
+function kitProcessPayload() {
+  const out = processPayload();
+  const p = kitPrinter();
+  if (p) Object.assign(out, { bed_x_mm: p.bed_mm[0], bed_y_mm: p.bed_mm[1], max_z_mm: p.max_z_mm });
+  return out;
+}
+
+// Headline of a kit: what can be done with it now.
+function kitHeadline(kit) {
+  if (kit.missing_files.length) return ["bad", "!", "Kit incomplete", `${kit.missing_files.length} file(s) of this kit are missing on disk (an earlier delete may have been interrupted). Delete it again or build a new kit.`];
+  if (kit.status.cad !== "CAD_VALID") return ["bad", "!", "Kit has file problems", "The exported files did not pass the checks; do not print them."];
+  if (kit.previous_image) return ["warn", "!", "Kit from a previous image", "This kit was built from an earlier image of this project. Build a new kit for the current image."];
+  if (kit.stale) return ["warn", "!", "Kit out of date", "The layers changed after this kit was built. Build a new kit before printing."];
+  return ["ok", "✓", "Print kit ready", "Download the kit and follow the assembly guide."];
+}
+
+// Problems that are not already said by the headline or the checks row.
 function kitWarnings(kit) {
   const out = [];
-  if (kit.stale) out.push(["warn", "Out of date: the draft changed after this kit was built."]);
-  if (kit.status.cad !== "CAD_VALID") out.push(["bad", `CAD problems: ${kit.cad_problems.join("; ")}`]);
-  if (kit.missing_files.length) out.push(["bad", `${kit.missing_files.length} sheet file(s) missing on disk.`]);
-  const c = kit.printability.counts;
-  if (c.UNSUPPORTED) out.push(["bad", `${c.UNSUPPORTED} unsupported printability feature(s) for process ${kit.printability.process.name} (see Validation & Printability).`]);
-  if (c.RISK) out.push(["warn", `${c.RISK} printability risk(s) for process ${kit.printability.process.name} (see Validation & Printability).`]);
+  if (kit.status.cad !== "CAD_VALID" && kit.cad_problems.length) out.push(["bad", kit.cad_problems.join("; "), ""]);
   const b = kit.bambu;
-  if (b && b.status !== "WRITTEN") out.push(["warn", `Bambu Studio project not written: ${b.problems.join("; ")}`]);
-  if (b && b.validation === "FAILED") out.push(["bad", `Bambu Studio check failed: ${(b.check_problems || []).join("; ")}`]);
-  if (b && b.validation && b.validation.startsWith("EXPERIMENTAL")) out.push(["warn", "Bambu Studio project not checked by Bambu Studio on this computer (experimental)."]);
+  if (b && b.status !== "WRITTEN") out.push(["warn", `Bambu Studio project not written: ${b.problems.join("; ")}`, "bambu-result"]);
+  if (b && b.validation === "FAILED") out.push(["bad", `Bambu Studio check failed: ${(b.check_problems || []).join("; ")}`, ""]);
+  if (b && b.validation && b.validation.startsWith("EXPERIMENTAL")) out.push(["warn", "Bambu Studio project not checked by Bambu Studio on this computer (experimental).", ""]);
+  if (b && b.status === "WRITTEN" && b.frame && !b.frame.included) out.push(["warn", `Display frame not in the Bambu Studio project: ${b.frame.problems.join("; ")}. Print its files (Layers & files) separately.`, "bambu-frame-left-out"]);
   return out;
+}
+
+// One row: files, printability estimate (opens Checks & reports), physical print.
+function kitChecks(kit) {
+  const c = kit.printability.counts;
+  const cad = kit.status.cad === "CAD_VALID";
+  const process = kit.printability.process.name;
+  const fdm = c.UNSUPPORTED ? ["bad", `✕ ${c.UNSUPPORTED} unsupported${c.RISK ? ` · ${c.RISK} risk${c.RISK === 1 ? "" : "s"}` : ""}`]
+    : c.RISK ? ["warn", `⚠ ${c.RISK} print risk${c.RISK === 1 ? "" : "s"}`] : ["ok", "✓ No print risks"];
+  return `<div class="ready-row kit-checks" data-testid="kit-checks">
+    <span class="ready-chip ${cad ? "ok" : "bad"}" data-testid="kit-cad" title="${esc(!cad ? kit.cad_problems.join("; ")
+      : kit.step?.status === "on_request" ? "Every STL is one watertight part; volumes and front view match. The layer STEP files are not made yet: they are made and checked when a STEP download is asked for."
+      : "Every STEP is one valid solid, every STL one watertight part; volumes and front view match.")}">${!cad ? "✕ File problems"
+      : kit.step?.status === "on_request" ? "✓ STL verified · STEP on request" : kit.step?.status === "ready" ? "✓ STL + STEP verified" : "✓ Files verified"}</span>
+    <a href="#" class="ready-chip ${fdm[0]}" data-action="kit-open-checks" data-kit="${esc(kit.id)}" data-testid="kit-fdm" title="${esc(`Printability estimate for ${process} (not a slicer): see Checks & reports`)}">${fdm[1]} <span class="muted">(estimate)</span></a>
+    <span class="ready-chip neutral" data-testid="kit-physical" title="${esc("Only your test print can confirm the result.")}">Physical print not verified</span>
+  </div>`;
 }
 
 function kitSection(kit, key, title, summary, body) {
@@ -3878,130 +4770,203 @@ function kitSection(kit, key, title, summary, body) {
   </details>`;
 }
 
-function kitCard(kit, latest) {
-  const [tone, icon, title, lead] = kitHeadline(kit);
-  const ready = tone === "ok";
-  const created = kit.created_utc ? new Date(kit.created_utc).toLocaleString() : "";
-  const facts = [esc(kit.id), kit.candidate && esc(candLabel(kit.candidate)), created && esc(created), `${kit.assembly.length} sheets`, `${fmt(kit.total_stack_height_mm)} mm stack`, `process ${esc(kit.process_name)}`].filter(Boolean).join(" · ");
-  const warnings = kitWarnings(kit);
+const kitFacts = (kit) => {
+  const fr = kit.frame;
   const b = kit.bambu;
-  const confirming = ui.confirmDelete === kit.id;
-  const card = `
+  const created = kit.created_utc ? new Date(kit.created_utc).toLocaleString() : "";
+  return [`${kit.assembly.length} layers`, `${fmt(kit.total_stack_height_mm)} mm stack`,
+    fr && `display frame ${fr.frame_mm.slice(0, 2).map((v) => fmt(v, 0)).join(" × ")} mm`,
+    b && b.status === "WRITTEN" && esc(b.printer.replace(/ \d+(\.\d+)? nozzle$/, "")),
+    kit.candidate && esc(candLabel(kit.candidate)), created && esc(created)].filter(Boolean).join(" · ");
+};
+
+// Download: one split button per kit.  The main part downloads the selected format; the arrow lists the formats
+// (picking one downloads it and makes it the default, remembered in this browser).  Every file comes from the kit
+// folder as built; nothing is exported again.  A kit with a Bambu Studio project starts on the .3mf.
+const DOWNLOAD_STORE = "layerforge.kit-download";
+function kitFormats(kit) {
+  const b = kit.bambu;
+  const frameOut = b?.frame && !b.frame.included;
+  const frameFiles = kit.frame ? ` + ${kit.frame.files.length} frame part${kit.frame.files.length === 1 ? "" : "s"}` : "";
+  const prepare = kit.step?.status === "on_request";  // layer STEP not made yet: made (and checked) on this request
+  const first = prepare ? " · layer STEP files are made and checked first" : "";
+  return [
+    b && b.status === "WRITTEN" && { id: "3mf", label: "Bambu Studio (.3mf)", main: "Download 3MF", url: b.url,
+      note: frameOut ? "without the display frame (does not fit the printer)" : `${b.plates.length} plates · ${b.printer.replace(/ \d+(\.\d+)? nozzle$/, "")}`, warn: frameOut },
+    { id: "cad", label: "STL + STEP (.zip)", main: "Download STL + STEP", url: kit.cad_zip_url, note: `${kit.assembly.length} layers${frameFiles}${first}`, prepare },
+    { id: "kit", label: "Complete print kit (.zip)", main: "Download print kit", url: kit.zip_url, note: `files, guide, previews and reports${first}`, prepare },
+  ].filter(Boolean);
+}
+function downloadChoice(kit) {
+  const formats = kitFormats(kit);
+  let pref = null;
+  try { pref = localStorage.getItem(DOWNLOAD_STORE); } catch { /* storage unavailable: the default */ }
+  return formats.find((f) => f.id === pref) || formats[0];
+}
+function downloadButton(kit, { primary = false, small = false } = {}) {
+  const formats = kitFormats(kit);
+  const chosen = downloadChoice(kit);
+  const open = ui.downloadMenu === kit.id;
+  const size = small ? "small" : primary ? "large" : "";
+  return `<div class="split-btn ${small ? "small" : ""}" data-testid="kit-download-split" data-kit="${esc(kit.id)}">
+    ${chosen.prepare
+      ? `<a class="button ${primary ? "primary" : ""} ${size} split-main" href="#" data-action="kit-prepare-download" data-kit="${esc(kit.id)}" data-format="${chosen.id}" data-testid="kit-download" title="The layer STEP files are made and checked first, then the download starts">⬇ ${esc(small ? chosen.label : chosen.main)}</a>`
+      : `<a class="button ${primary ? "primary" : ""} ${size} split-main" href="${esc(chosen.url)}" download data-format="${chosen.id}" data-testid="kit-download">⬇ ${esc(small ? chosen.label : chosen.main)}</a>`}
+    <button class="${primary ? "primary" : ""} ${size} split-toggle" data-action="download-menu" data-kit="${esc(kit.id)}" data-testid="kit-download-menu"
+      aria-haspopup="menu" aria-expanded="${open}" aria-label="Other download formats">▾</button>
+    ${open ? `<div class="split-menu" role="menu" data-testid="kit-download-options">${formats.map((f) => `<a role="menuitem" ${f.prepare
+        ? `href="#" data-action="kit-prepare-download" data-kit="${esc(kit.id)}"` : `href="${esc(f.url)}" download data-action="download-pick"`}
+        data-format="${f.id}" data-testid="download-option-${f.id}" class="${f.id === chosen.id ? "chosen" : ""}">
+        <span>${f.id === chosen.id ? "✓ " : ""}${esc(f.label)}</span><span class="small ${f.warn ? "warn-text" : "muted"}">${esc(f.note)}</span></a>`).join("")}</div>` : ""}
+  </div>`;
+}
+
+// Latest kit: headline, actions, checks, then the folded sections.
+function kitCard(kit) {
+  const [tone, icon, title, lead] = kitHeadline(kit);
+  const b = kit.bambu;
+  const actions = `<div class="kit-actions" data-testid="kit-actions">
+      ${downloadButton(kit, { primary: tone === "ok" })}
+      <a class="button" href="${esc(kit.guide_url)}" target="_blank" rel="noopener" data-testid="kit-guide">Assembly guide</a>
+      ${ui.info?.can_open_folders ? `<button class="ghost" data-action="open-kit" data-kit="${esc(kit.id)}" data-testid="kit-open-folder">Open folder</button>` : ""}
+    </div>`;
+  return `<section class="panel kit-card" data-testid="kit-card" data-kit="${esc(kit.id)}"><div class="kit-body">
     <div class="kit-hero ${tone}" data-testid="kit-hero">
       <div class="kit-hero-text">
         <div class="kit-hero-icon" aria-hidden="true">${icon}</div>
         <div><h2 data-testid="kit-title">${esc(title)}</h2>
           <p class="small">${esc(lead)}</p>
-          <p class="small muted kit-facts">${facts}</p></div>
+          <p class="small muted kit-facts" data-testid="kit-facts">${kitFacts(kit)}</p></div>
       </div>
-      <div class="kit-actions" data-testid="kit-actions">
-        <a class="button ${ready && latest ? "primary large" : ""}" href="${esc(kit.zip_url)}" download data-testid="kit-download">⬇ Download Print Kit (.zip)</a>
-        <a class="button" href="${esc(kit.guide_url)}" target="_blank" rel="noopener" data-testid="kit-guide">Assembly Guide</a>
-        ${b && b.status === "WRITTEN" ? `<a class="button" href="${esc(b.url)}" download data-testid="kit-bambu-download">Bambu Studio .3mf</a>` : ""}
-        ${ui.info?.can_open_folders ? `<button data-action="open-kit" data-kit="${esc(kit.id)}" data-testid="kit-open-folder">Open Kit Folder</button>` : ""}
-      </div>
+      ${actions}
     </div>
-    ${warnings.length ? `<ul class="kit-warnings" data-testid="kit-warnings">${warnings.map(([cls, text]) => `<li class="${cls}">${badge(cls, cls === "bad" ? "problem" : "warning")} ${esc(text)}</li>`).join("")}</ul>` : ""}
-    <div class="grid3 kit-status">
-      ${statusCard("Files (reopened and checked)", kit.status.cad === "CAD_VALID" ? ["ok", statusText("CAD_VALID"), "Every STEP is one valid solid, every STL one watertight part; volumes and front view match."] : ["bad", statusText("CAD_INVALID"), kit.cad_problems.join("; ")], "kit-cad")}
-      ${statusCard("Printability (estimate)", [kit.status.fdm_estimate === "NO_RISKS_FOUND" ? "ok" : kit.status.fdm_estimate === "RISKS_REPORTED" ? "warn" : "bad", fdmLabel(kit.status.fdm_estimate), `${kit.printability.counts.UNSUPPORTED} unsupported · ${kit.printability.counts.RISK} risk · process ${kit.printability.process.name}`], "kit-fdm")}
-      <div class="status-card neutral physical" data-testid="kit-physical"><div class="label">Physical</div><div class="value">${badge("outline", kit.status.physical === "NOT_VERIFIED" ? "NOT VERIFIED" : kit.status.physical)}</div><div class="note">Print and stack the kit to confirm the result.</div></div>
-    </div>
+    ${kitDetails(kit)}
+  </div></section>`;
+}
+
+// Everything below the headline (also the body of an earlier kit's row): warnings, checks, sections, delete.
+function kitDetails(kit) {
+  const warnings = kitWarnings(kit);
+  const b = kit.bambu;
+  const confirming = ui.confirmDelete === kit.id;
+  return `${warnings.length ? `<ul class="kit-warnings" data-testid="kit-warnings">${warnings.map(([cls, text, id]) => `<li class="${cls}"${id ? ` data-testid="${id}"` : ""}>${badge(cls, cls === "bad" ? "problem" : "warning")} ${esc(text)}</li>`).join("")}</ul>` : ""}
+    ${kitChecks(kit)}
     <div class="kit-sections">
       ${kitFilesSection(kit)}
-      ${kitAssemblySection(kit)}
-      ${kitValidationSection(kit)}
-      ${kitTechnicalSection(kit)}
+      ${kitViewsSection(kit)}
+      ${kitFrameSection(kit)}
+      ${kitChecksSection(kit)}
     </div>
     <div class="kit-footer">
       ${confirming ? `<div class="kit-confirm" role="alertdialog" aria-label="Confirm kit deletion" data-testid="kit-confirm-delete">
-          <p><strong>Delete ${esc(kit.id)}?</strong> This permanently removes its folder <code>${esc(kit.folder)}</code> from disk: the STEP/STL files, previews, guide, checksums${b && b.status === "WRITTEN" ? " and the Bambu Studio project" : ""}. Downloaded copies are not affected.</p>
+          <p><strong>Delete ${esc(kit.id)}?</strong> This permanently removes its folder <code>${esc(kit.folder)}</code> from disk: the STEP/STL files, previews, guide, checksums${b && b.status === "WRITTEN" ? " and the Bambu Studio project" : ""}${kit.frame ? " and the display frame files" : ""}${kit.step?.status === "ready" ? ", and the STEP files made for it" : ""}. Downloaded copies are not affected.</p>
           <p class="small muted">The source image, the reviewed project, the printability estimate and other kits are not touched.</p>
           <div class="row"><button class="danger-fill" data-action="delete-kit-confirmed" data-kit="${esc(kit.id)}" data-testid="kit-delete-confirm">Delete kit permanently</button>
             <button data-action="delete-kit-cancel" data-testid="kit-delete-cancel">Cancel</button></div>
         </div>`
         : `<button class="small ghost danger" data-action="delete-kit" data-kit="${esc(kit.id)}" data-testid="kit-delete" ${busy() ? 'disabled title="Wait for the running job to finish"' : ""}>Delete kit…</button>`}
     </div>`;
-  if (latest) return `<section class="panel kit-card" data-testid="kit-card" data-kit="${esc(kit.id)}"><div class="kit-body">${card}</div></section>`;
-  const key = `kit-older-${kit.id}`;
-  return `<details class="panel tight section kit-card kit-older" data-testid="kit-card" data-kit="${esc(kit.id)}" data-section="${esc(key)}" ${openAttr(key, false, confirming)}>
-    <summary><h3>${esc(kit.id)}</h3>${badge(tone, title)}<span class="small muted">${esc(created)}</span></summary>
-    <div class="section-body kit-body">${card}</div>
-  </details>`;
 }
 
+// Earlier kit: one compact row (status, downloads, details); its details open below the row.
+function kitRow(kit) {
+  const [tone, , title] = kitHeadline(kit);
+  const b = kit.bambu;
+  const open = Boolean(ui.kitRowsOpen[kit.id]) || ui.confirmDelete === kit.id;
+  const created = kit.created_utc ? new Date(kit.created_utc).toLocaleString() : "";
+  return `<div class="kit-row-wrap kit-older" data-testid="kit-card" data-kit="${esc(kit.id)}">
+    <div class="kit-row">
+      <span class="mono small">${esc(kit.id)}</span>${badge(tone, title)}
+      <span class="small muted">${esc(created)} · ${kit.assembly.length} layers${kit.frame ? " · frame" : ""}</span>
+      <span class="kit-row-actions">
+        ${downloadButton(kit, { small: true })}
+        <button class="small ghost" data-action="kit-row" data-kit="${esc(kit.id)}" data-testid="kit-row-details" aria-expanded="${open}">${open ? "Hide details" : "Details"}</button>
+      </span>
+    </div>
+    ${open ? `<div class="kit-body kit-row-body">${kitDetails(kit)}</div>` : ""}
+  </div>`;
+}
+
+function stepLink(kit, r) {
+  if (r.file_step) return `<a href="${esc(`${kit.base_url}/${r.file_step}`)}" download>STEP</a>`;
+  const url = kit.step?.urls?.[r.file_stl.split("/").pop().replace(/\.stl$/, "")];
+  return url ? `<a href="${esc(url)}" download>STEP</a>`
+    : `<a href="#" data-action="kit-step" data-kit="${esc(kit.id)}" data-testid="kit-make-step" title="Not in this kit: made from its saved layers and checked like the kit's own files">STEP (make)</a>`;
+}
+
+// Layers & files: one table for the layers (order, color, stack position, filament, STL · STEP) and the frame
+// parts; the Bambu Studio plates fold below it (its download is at the top of the kit).
 function kitFilesSection(kit) {
   const b = kit.bambu;
+  const fr = kit.frame;
   const rows = kit.assembly.map((r) => `<tr><td>${String(r.order_back_to_front).padStart(2, "0")}</td>
     <td>${swatch(r.color_hex)} <span class="mono">${esc(r.file_stl.split("/").pop().replace(/\.stl$/, ""))}</span></td>
-    <td><a href="${esc(`${kit.base_url}/${r.file_stl}`)}" download>STL</a> · <a href="${esc(`${kit.base_url}/${r.file_step}`)}" download>STEP</a></td></tr>`).join("");
-  let bambu = `<p class="small muted">Bambu Studio project: ${esc(kit.not_included?.["3mf"] || "not requested for this kit")}</p>`;
-  if (b && b.status !== "WRITTEN") bambu = `<p class="small no" data-testid="bambu-result">Bambu Studio project not written: ${esc(b.problems.join("; "))}</p>`;
-  if (b && b.status === "WRITTEN") {
-    const level = b.validation === "BAMBU_STUDIO_CLI_VERIFIED" ? badge("ok", "loaded and sliced by Bambu Studio")
-      : b.validation === "FAILED" ? badge("bad", "check failed") : badge("warn", "experimental: not checked by Bambu Studio");
-    bambu = `<div class="subpanel stack"><div class="row" data-testid="bambu-result"><strong>Bambu Studio project</strong> <a class="button small" href="${esc(b.url)}" download>Download .3mf</a> ${level}</div>
-      <p class="small muted">${esc(b.printer)} · ${b.plates.length} plates (plate 1 = back) · ${esc(b.process_preset)}${b.check_problems.length ? ` · ${esc(b.check_problems.join("; "))}` : ""}. Filament slots carry the sheet colors; AMS slots are chosen when you print.</p>
-      <div class="table-wrap"><table><thead><tr><th>Plate</th><th>Sheet</th><th>Filament</th></tr></thead><tbody>
+    <td>${fmt(r.stack_height_mm)} mm</td><td>${r.rim ? `${fmt(r.rim.width_mm)} × ${fmt(r.rim.total_height_mm)} mm` : "–"}</td>
+    <td>${fmt(r.assembly_z0_mm, 2)}–${fmt(r.assembly_z1_mm, 2)} mm</td><td>${fmt(r.estimated_filament_g)} g</td>
+    <td><a href="${esc(`${kit.base_url}/${r.file_stl}`)}" download>STL</a> · ${stepLink(kit, r)}</td></tr>`).join("");
+  const frameRows = fr ? fr.files.map((f) => `<tr data-testid="kit-frame-file"><td class="muted">frame</td>
+    <td>${fr.config?.color ? swatch(fr.config.color) : ""} <span class="mono">${esc(f.part)}</span></td>
+    <td colspan="4" class="small muted">printed as ${f.print_size_mm.map((x) => fmt(x, 1)).join(" × ")} mm</td>
+    <td><a href="${esc(f.stl_url)}" download>STL</a> · <a href="${esc(f.step_url)}" download>STEP</a></td></tr>`).join("") : "";
+  const level = !b || b.status !== "WRITTEN" ? "" : b.validation === "BAMBU_STUDIO_CLI_VERIFIED" ? badge("ok", "loaded and sliced by Bambu Studio")
+    : b.validation === "FAILED" ? badge("bad", "check failed") : badge("warn", "not checked by Bambu Studio");
+  const plates = b && b.status === "WRITTEN" ? `<details class="small kit-plates" data-section="kit-plates-${esc(kit.id)}" data-testid="bambu-result" ${openAttr(`kit-plates-${kit.id}`)}>
+      <summary>Bambu Studio project · ${esc(b.printer)} · ${b.plates.length} plates ${level}</summary>
+      <p class="small muted">Plate 1 = back layer${b.frame?.included ? ", frame plates last" : ""} · ${esc(b.process_preset)}${b.check_problems.length ? ` · ${esc(b.check_problems.join("; "))}` : ""}. Filament slots carry the layer colors; AMS slots are chosen when you print.</p>
+      <div class="table-wrap"><table><thead><tr><th>Plate</th><th>Part</th><th>Filament</th></tr></thead><tbody>
         ${b.plates.map((p) => `<tr><td>${p.plate}</td><td class="mono">${esc(p.plate_name)}</td><td>${swatch(p.color_hex)} slot ${p.filament_slot} · ${esc(p.color_hex)}</td></tr>`).join("")}
-      </tbody></table></div></div>`;
-  }
-  const summary = `${kit.assembly.length} STEP + ${kit.assembly.length} STL · zip${b && b.status === "WRITTEN" ? " · Bambu .3mf" : ""}`;
-  return kitSection(kit, "files", "Files & Exports", summary, `
-    <div class="row"><a class="button" href="${esc(kit.zip_url)}" download>Whole kit (.zip)</a><a class="button" href="${esc(kit.guide_url)}" target="_blank" rel="noopener">PRINT_AND_STACK_GUIDE.md</a></div>
-    <div class="table-wrap"><table data-testid="kit-files"><thead><tr><th>Order</th><th>Sheet</th><th>Files</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="small muted">STL carries no color: load the filament listed for each sheet (Assembly &amp; Layers). Print every file flat as exported.</p>
-    ${bambu}`);
-}
-
-function kitAssemblySection(kit) {
+      </tbody></table></div></details>` : "";
   const colors = Object.keys(kit.filament_by_color).length;
-  const summary = `${kit.assembly.length} sheets · ${colors} color${colors === 1 ? "" : "s"} · ${fmt(kit.total_stack_height_mm)} mm total`;
-  return kitSection(kit, "assembly", "Assembly & Layers", summary, `
-    <div class="table-wrap"><table data-testid="kit-assembly">
-      <thead><tr><th>Order (back = 00)</th><th>File</th><th>Color</th><th>Height</th><th>Rim</th><th>Assembly z</th><th>Filament</th></tr></thead>
-      <tbody>${kit.assembly.map((r) => `<tr><td>${String(r.order_back_to_front).padStart(2, "0")}</td><td class="mono">${esc(r.file_stl.split("/").pop())}</td>
-        <td>${swatch(r.color_hex)} ${esc(r.color_hex)}</td><td>${fmt(r.stack_height_mm)} mm</td><td>${r.rim ? `${fmt(r.rim.width_mm)} × ${fmt(r.rim.total_height_mm)} mm` : "none"}</td>
-        <td>${fmt(r.assembly_z0_mm, 2)}–${fmt(r.assembly_z1_mm, 2)} mm</td><td>${fmt(r.estimated_filament_g)} g</td></tr>`).join("")}</tbody></table></div>
-    <p class="small muted">Filament by color: ${Object.entries(kit.filament_by_color).map(([hex, v]) => `${swatch(hex)} ${fmt(v.estimated_g)} g`).join(" · ")} (estimate, ${fmt(kit.printability.process.filament_density_g_cm3)} g/cm³).</p>
-    <div class="gallery">
-      ${kit.images.assembled_front ? `<figure><img class="img" src="${esc(kit.images.assembled_front)}" alt="front" loading="lazy"><figcaption>Front view from reopened STL</figcaption></figure>` : ""}
-      ${kit.images.exploded_labelled ? `<figure><img class="img" src="${esc(kit.images.exploded_labelled)}" alt="exploded" loading="lazy"><figcaption>Labelled exploded view</figcaption></figure>` : ""}
-    </div>
-    ${kit.images.assembled_side ? `<figure><img class="img" src="${esc(kit.images.assembled_side)}" alt="side section" loading="lazy"><figcaption>True-scale side section from the reopened STL (full panel and detail) · click any image to open it full size</figcaption></figure>` : ""}`);
+  const summary = `${kit.assembly.length} layers${fr ? ` + ${fr.files.length} frame part${fr.files.length === 1 ? "" : "s"}` : ""} · ${kit.step?.status === "on_request" ? "STL (STEP on request)" : "STL + STEP"} · ${colors} color${colors === 1 ? "" : "s"}${b && b.status === "WRITTEN" ? " · Bambu Studio plates" : ""}`;
+  return kitSection(kit, "files", "Layers & files", summary, `
+    <div class="table-wrap"><table data-testid="kit-files"><thead><tr><th>Order (back = 00)</th><th>Layer</th><th>Height</th><th>Rim</th><th>Stack position</th><th>Filament</th><th>Files</th></tr></thead>
+      <tbody>${rows}${frameRows}</tbody></table></div>
+    <p class="small muted" style="margin:0">Filament by color: ${Object.entries(kit.filament_by_color).map(([hex, v]) => `${swatch(hex)} ${fmt(v.estimated_g)} g`).join(" · ")} (estimate, ${fmt(kit.printability.process.filament_density_g_cm3)} g/cm³). STL files carry no color: load the filament shown for each layer and print every file flat as exported.</p>
+    ${plates}`);
 }
 
-function kitValidationSection(kit) {
+function kitViewsSection(kit) {
+  const im = kit.images;
+  if (!im.assembled_front && !im.exploded_labelled && !im.assembled_side) return "";
+  return kitSection(kit, "views", "Assembly views", "front · exploded · side section", `
+    <div class="gallery">
+      ${im.assembled_front ? `<figure><img class="img" src="${esc(im.assembled_front)}" alt="front" loading="lazy"><figcaption>Front view from reopened STL</figcaption></figure>` : ""}
+      ${im.exploded_labelled ? `<figure><img class="img" src="${esc(im.exploded_labelled)}" alt="exploded" loading="lazy"><figcaption>Labelled exploded view</figcaption></figure>` : ""}
+    </div>
+    ${im.assembled_side ? `<figure><img class="img" src="${esc(im.assembled_side)}" alt="side section" loading="lazy"><figcaption>True-scale side section from the reopened STL (full panel and detail) · click any image to open it full size</figcaption></figure>` : ""}`);
+}
+
+// Checks & reports: validation, the printability estimate of this kit, and the technical record.
+function kitChecksSection(kit) {
   const cmp = kit.comparisons;
   const vol = Object.values(cmp.exported_vs_reopened_cad);
   const maxVol = Math.max(...vol.map((r) => Math.abs(r.step_volume_vs_expected_pct)), ...vol.map((r) => Math.abs(r.stl_volume_vs_expected_pct)));
   const c = kit.printability.counts;
-  const summary = `${esc(statusText(kit.status.cad))} · ${c.UNSUPPORTED} unsupported · ${c.RISK} risk · ${fmt(cmp.approved_artwork_vs_reopened_cad_front_view.mismatched_px)} px front-view difference`;
-  return kitSection(kit, "validation", "Validation & Printability", summary, `
+  const p = kit.printability.process;
+  const b = kit.bambu;
+  const check = ui.kitChecks[kit.id];
+  const notes = Object.entries(kit.not_included || {}).filter(([k]) => !(k === "3mf" && b && b.status === "WRITTEN") && k !== "frame_in_3mf");
+  const summary = `${esc(statusText(kit.status.cad))} · ${c.UNSUPPORTED} unsupported · ${c.RISK} risk · print_kit.json · checksums`;
+  return kitSection(kit, "checks", "Checks & reports", summary, `
     <dl class="kv small">
       <dt>Artwork vs reviewed stack</dt><dd>${fmt(cmp.approved_artwork_vs_reviewed_stack.front_view_mismatched_px)} px differ</dd>
       <dt>Artwork vs reopened CAD front view</dt><dd>${fmt(cmp.approved_artwork_vs_reopened_cad_front_view.mismatched_px)} px differ · stack mismatch ${fmt(cmp.approved_artwork_vs_reopened_cad_front_view.stack_mismatch_px)} px</dd>
       <dt>Max STEP/STL volume error</dt><dd>${fmt(maxVol, 4)} %</dd>
-      <dt>Total stack height</dt><dd>${fmt(kit.total_stack_height_mm)} mm</dd>
     </dl>
-    <h4>Printability findings (estimate, process ${esc(kit.printability.process.name)})</h4>
+    <h4>Printability (estimate for ${esc(p.name)}, not a slicer)</h4>
     ${findingsTable(kit.printability.findings, false)}
     ${kit.maps.length ? `<details data-section="kit-maps-${esc(kit.id)}" ${openAttr(`kit-maps-${kit.id}`)}><summary>Printability maps (${kit.maps.length}) · orange = risk, red = unsupported</summary>
       <div class="gallery">${kit.maps.map((u) => `<figure><img class="img" src="${esc(u)}" alt="map" loading="lazy"><figcaption>${esc(u.split("/").pop())}</figcaption></figure>`).join("")}</div></details>` : ""}
-    <p class="small muted">Physical result: ${badge("outline", "NOT VERIFIED")} — only your test print can confirm these thresholds.</p>`);
-}
-
-function kitTechnicalSection(kit) {
-  const check = ui.kitChecks[kit.id];
-  const p = kit.printability.process;
-  const b = kit.bambu;
-  const notes = Object.entries(kit.not_included || {}).filter(([k]) => !(k === "3mf" && b && b.status === "WRITTEN"));
-  return kitSection(kit, "technical", "Technical details", "print_kit.json · checksums · process values", `
+    <h4>Technical record</h4>
     <div class="row"><a class="button small" href="${esc(kit.manifest_url)}" target="_blank" rel="noopener" data-testid="kit-manifest">print_kit.json</a>
       <button class="small" data-action="verify-kit" data-kit="${esc(kit.id)}" data-testid="kit-verify">Verify checksums</button></div>
-    ${check ? `<p class="small" data-testid="kit-verify-result">${check.checksums_ok ? '<span class="yes">✓</span> All files match checksums.sha256.' : `<span class="no">✗</span> Changed or missing: ${esc(check.changed_or_missing.join(", "))}`} <span class="muted">(${esc(check.checked_utc)})</span></p>` : ""}
+    ${check ? `<p class="small" data-testid="kit-verify-result">${check.checksums_ok ? '<span class="yes">✓</span> All files match checksums.sha256.' : `<span class="no">✗</span> Changed or missing: ${esc(check.changed_or_missing.join(", "))}`}${check.step_checksums_ok == null ? ""
+      : check.step_checksums_ok ? ' <span class="yes">✓</span> STEP files made on request match their checksums.' : ` <span class="no">✗</span> STEP files made on request: ${esc(check.step_problems.join("; "))}`} <span class="muted">(${esc(check.checked_utc)})</span></p>` : ""}
     <dl class="kv small">
       <dt>Kit id</dt><dd class="mono">${esc(kit.id)}</dd>
+      <dt>Layer STEP</dt><dd data-testid="kit-step-state">${kit.step?.status === "in_kit" ? "in the kit" : kit.step?.status === "ready"
+        ? `made on request ${esc(localTime(kit.step.created_utc))} · kept beside the kit with its own checksums · CadQuery ${esc(kit.step.exporter?.cadquery || "")}`
+        : "not made yet (made and checked when a STEP download is asked for; the kit itself is never changed)"}</dd>
       <dt>Folder</dt><dd class="mono">${esc(ui.info?.workspace ? `${ui.info.workspace}/${kit.folder}` : kit.folder)}</dd>
       <dt>Process</dt><dd>${esc(p.name)} · ${esc(p.source)}</dd>
       <dt>Process values</dt><dd class="mono">nozzle ${fmt(p.nozzle_diameter_mm)} · line ${fmt(p.line_width_mm)} · layer ${fmt(p.layer_height_mm)} / first ${fmt(p.first_layer_height_mm)} · min opening ${fmt(p.min_opening_mm)} · min material ${fmt(p.min_positive_feature_mm)} · bed ${fmt(p.bed_x_mm)} × ${fmt(p.bed_y_mm)} × ${fmt(p.max_z_mm)} mm</dd>
@@ -4010,11 +4975,414 @@ function kitTechnicalSection(kit) {
     </dl>`);
 }
 
+// --------------------------------------------------------------------------- display frame (D-V3-059)
+// Optional slide-in shadow-box frame. The server sizes it from the reviewed layers (count, thickness, sheet
+// size) and checks fit, insertion, walls and the build volume; this panel only edits the settings.
+const FRAME_MAIN = [
+  ["border_mm", "Border"], ["bottom_border_mm", "Bottom bezel"], ["corner_radius_mm", "Corner radius"],
+  ["depth_mm", "Depth"], ["side_clearance_mm", "Side clearance"], ["depth_clearance_mm", "Depth clearance"],
+  ["layer_spacing_mm", "Gap between layers"],
+];
+const FRAME_MORE = [
+  ["front_thickness_mm", "Front plate"], ["front_bevel_mm", "Front edge bevel"], ["window_bevel_mm", "Window bevel"],
+  ["back_thickness_mm", "Back thickness"], ["back_lip_mm", "Back ledge"], ["min_wall_mm", "Minimum wall"],
+  ["cap_plug_mm", "Cap plug length"], ["cap_clearance_mm", "Cap clearance"], ["text_size_mm", "Text size"],
+  ["text_depth_mm", "Text depth"],
+];
+
+function frameValues() {
+  const base = { ...(ui.state.frame?.defaults || {}), ...(ui.state.frame?.settings || {}) };
+  return { ...base, ...(ui.frame.values || {}) };
+}
+
+function frameCheckNote(r) {
+  const v = Array.isArray(r.value) ? r.value.map((x) => fmt(x)).join(" × ") : fmt(r.value);
+  const l = Array.isArray(r.limit) ? r.limit.map((x) => fmt(x)).join(" × ") : fmt(r.limit);
+  return `${esc(r.note)} (${v} mm; limit ${l})`;
+}
+
+function framePlanHtml() {
+  const f = ui.frame;
+  if (f.planError) return `<p class="small bad-text" data-testid="frame-plan-error">${esc(f.planError)}</p>`;
+  const p = f.plan;
+  if (!p) return '<p class="small muted">Sizing the frame for these layers…</p>';
+  const fails = p.checks.filter((r) => r.status === "FAIL");
+  const warns = p.checks.filter((r) => r.status === "WARN" && r.id !== "aperture_is_artwork");
+  const c = p.config;
+  return `<div class="frame-plan ${fails.length ? "bad" : "ok"}" data-testid="frame-plan" data-frame-mm="${esc(JSON.stringify(p.frame_mm))}"
+      data-window-mm="${esc(JSON.stringify(p.aperture_mm.slice(2)))}" data-bezel-mm="${esc(JSON.stringify([p.bezel_mm?.side, p.bezel_mm?.bottom]))}">
+    <p class="small"><strong>${badge(fails.length ? "bad" : "ok", fails.length ? "does not fit" : "fits")} ${p.frame_mm.map((v) => fmt(v, 1)).join(" × ")} mm</strong>
+      · window ${fmt(p.aperture_mm[2], 1)} × ${fmt(p.aperture_mm[3], 1)} mm
+      · cavity ${fmt(p.cavity_mm.depth, 2)} mm for ${p.sheet_count} layer${p.sheet_count === 1 ? "" : "s"}
+      ${infoTip(`${fmt(p.stack_mm, 2)} mm of layers + ${fmt(c.layer_spacing_mm * Math.max(p.sheet_count - 1, 0), 2)} mm gaps + ${fmt(c.depth_clearance_mm, 2)} mm clearance. Walls: side ${fmt(p.walls_mm.side, 1)}, bottom ${fmt(p.walls_mm.bottom, 1)}, front lip ${fmt(p.walls_mm.front_lip, 1)} mm. Prints on its front face without supports.`)}</p>
+    ${fails.length ? `<ul class="small bad-text" data-testid="frame-fails">${fails.map((r) => `<li>${frameCheckNote(r)}</li>`).join("")}</ul>` : ""}
+    ${warns.length ? `<ul class="small warn-text">${warns.map((r) => `<li>${esc(r.note)}</li>`).join("")}</ul>` : ""}
+  </div>`;
+}
+
+// Empty = automatic (sized from this project's window, sheet band and layers); the placeholder shows the value used.
+const FRAME_AUTO = { depth_mm: (p) => p.frame_mm[2], border_mm: (p) => p.bezel_mm?.side, bottom_border_mm: (p) => p.bezel_mm?.bottom };
+
+function frameField([key, label], values) {
+  const v = values[key];
+  const auto = FRAME_AUTO[key];
+  const used = auto && ui.frame.plan ? auto(ui.frame.plan) : null;
+  const placeholder = auto ? `placeholder="auto${used != null ? ` · ${esc(fmt(used, 1))}` : ""}"` : "";
+  return `<label class="field"><span>${esc(label)} <span class="muted">mm</span></span><input type="number" step="any" min="0" data-frame="${key}" value="${v === null || v === undefined ? "" : esc(v)}" ${placeholder}></label>`;
+}
+
+function frameOption() {
+  if (!ui.state.frame) return "";
+  const f = ui.frame;
+  const v = frameValues();
+  if (f.on && !f.plan && !f.planError && !f.planning) queueMicrotask(requestFramePlan);
+  const prev = ui.state.frame.preview;
+  const fails = f.plan ? f.plan.checks.some((r) => r.status === "FAIL") : true;
+  const changed = prev && JSON.stringify(prev.config) !== JSON.stringify(v);
+  const named = frameNamed(v);
+  const overrides = frameOverrides(v);
+  return `<div class="subpanel stack frame-option" data-testid="frame-option">
+    <label class="check"><input type="checkbox" id="frame-on" data-testid="frame-on" ${f.on ? "checked" : ""}> Add a display frame ${infoTip("A separate printable frame the layers slide into from the top. Sized automatically from this project's artwork and layers; the layers and the artwork are not changed.")}</label>
+    ${f.on ? `
+      <div class="row">
+        <label class="check"><input type="checkbox" id="frame-name-on" data-testid="frame-name-on" ${named ? "checked" : ""}> Add a name</label>
+        ${named ? `<input type="text" maxlength="40" data-frame="text" value="${esc(v.text)}" placeholder="Name on the bottom bezel" aria-label="Name on the bottom bezel" data-testid="frame-text">` : ""}
+      </div>
+      <div id="frame-plan">${framePlanHtml()}</div>
+      <div class="row"><button data-action="frame-preview" data-testid="frame-preview" ${fails || busy() ? "disabled" : ""}>${prev ? "Update 3D preview" : "Preview frame in 3D"}</button>
+        ${prev && (changed || prev.stale_layers) ? `<span class="small muted">${badge("warn", "preview out of date")} ${prev.stale_layers ? "the layers changed" : "the settings changed"}</span>` : ""}</div>
+      <details class="section subtle" data-section="frame-advanced" data-testid="frame-advanced" ${openAttr("frame-advanced")}><summary><h4 style="margin:0">Advanced settings</h4>
+          <span class="small muted" data-testid="frame-overrides">${overrides ? `${overrides} changed` : "automatic"}</span></summary>
+        <div class="section-body stack">
+          <div class="form-grid">${[...FRAME_MAIN, ...FRAME_MORE].filter(([k]) => !FRAME_CAP_KEYS.has(k) && !FRAME_TEXT_KEYS.has(k)).map((x) => frameField(x, v)).join("")}</div>
+          <div class="row">
+            <label class="check"><input type="checkbox" data-frame="top_cap" ${v.top_cap ? "checked" : ""}> Removable top cap</label>
+            ${v.top_cap ? FRAME_MORE.filter(([k]) => FRAME_CAP_KEYS.has(k)).map((x) => frameField(x, v)).join("") : ""}
+          </div>
+          ${named ? `<div class="row">
+            <label class="field inline"><span>Text style</span><select data-frame="text_style"><option value="engraved" ${v.text_style === "engraved" ? "selected" : ""}>Engraved</option><option value="embossed" ${v.text_style === "embossed" ? "selected" : ""}>Embossed</option></select></label>
+            <label class="check"><input type="checkbox" data-frame="text_rules" ${v.text_rules ? "checked" : ""}> Lines beside the text</label>
+            ${FRAME_MORE.filter(([k]) => FRAME_TEXT_KEYS.has(k)).map((x) => frameField(x, v)).join("")}
+          </div>` : ""}
+          <div class="row"><label class="field inline"><span>Frame color</span><input type="color" data-frame="color" value="${esc(v.color)}"></label></div>
+        </div></details>
+      ${prev ? frameResult(prev, "preview") : ""}` : ""}
+  </div>`;
+}
+
+// Advanced fields shown only with the option they belong to (their values are kept either way).
+const FRAME_CAP_KEYS = new Set(["cap_plug_mm", "cap_clearance_mm"]);
+const FRAME_TEXT_KEYS = new Set(["text_size_mm", "text_depth_mm"]);
+
+// "Add a name": on when the frame already has text, until the user switches it.
+function frameNamed(v) {
+  if (ui.frame.named == null) ui.frame.named = Boolean(v.text);
+  return ui.frame.named;
+}
+
+// How many advanced settings differ from the automatic defaults (the name itself is not counted).
+function frameOverrides(v) {
+  const d = ui.state.frame?.defaults || {};
+  const norm = (x) => (x === "" || x === undefined ? null : x);
+  return Object.keys(d).filter((k) => k !== "text" && norm(v[k]) !== norm(d[k])).length;
+}
+
+function frameResult(fr, id, inKit = false) {
+  const files = !inKit;
+  const ok = fr.status === "FRAME_VALID";
+  return `<div class="frame-result stack" data-testid="frame-result-${esc(id)}">
+    <p class="small">${badge(ok ? "ok" : "bad", ok ? "Frame files checked" : "Frame problems")} ${fr.frame_mm.map((v) => fmt(v, 1)).join(" × ")} mm
+      · collisions ${fr.collisions.pass ? "none" : `${fmt(fr.collisions.max_mm3, 3)} mm³`} (${fr.collisions.count} checks: every layer in place, the insertion path${fr.cap ? ", the cap" : ""})
+      ${inKit ? "" : `· physical ${badge("outline", "NOT VERIFIED")}`}</p>
+    ${fr.problems.length ? `<ul class="small bad-text">${fr.problems.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}
+    ${frameViewerHtml(id, fr)}
+    <details class="section subtle" data-section="frame-section-${esc(id)}" ${openAttr(`frame-section-${id}`)}><summary><h4 style="margin:0">Section views</h4><span class="small muted">side guide, lip, back ledge, insertion opening, bottom stop</span></summary>
+      <div class="section-body"><a href="${esc(fr.section_url)}" target="_blank" rel="noopener"><img class="img frame-section-img" src="${esc(fr.section_url)}" alt="Frame section views" loading="lazy"></a></div></details>
+    ${files ? `<p class="small">${fr.files.map((f) => `${esc(f.part.replace(/_/g, " "))}: <a href="${esc(f.stl_url)}" download>STL</a> · <a href="${esc(f.step_url)}" download>STEP</a> (${f.print_size_mm.map((x) => fmt(x, 1)).join(" × ")} mm as printed)`).join(" · ")}</p>` : ""}
+  </div>`;
+}
+
+// ----- 3D assembly view (WebGL, no library). Shows the exported STL files placed in the frame.
+const stlCache = new Map();
+
+function loadStl(url) {
+  if (!stlCache.has(url)) {
+    stlCache.set(url, fetch(url).then((r) => { if (!r.ok) throw new Error(`${r.status} ${url}`); return r.arrayBuffer(); }).then(parseStl)
+      .catch((e) => { stlCache.delete(url); throw e; }));
+  }
+  return stlCache.get(url);
+}
+
+function parseStl(buf) {
+  const dv = new DataView(buf);
+  const n = buf.byteLength >= 84 ? dv.getUint32(80, true) : 0;
+  if (84 + n * 50 !== buf.byteLength) return parseAsciiStl(new TextDecoder().decode(buf));
+  const pos = new Float32Array(n * 9);
+  for (let i = 0; i < n; i++) for (let k = 0; k < 9; k++) pos[i * 9 + k] = dv.getFloat32(84 + i * 50 + 12 + k * 4, true);
+  return withNormals(pos);
+}
+
+function parseAsciiStl(text) {
+  const nums = [];
+  for (const m of text.matchAll(/vertex\s+(\S+)\s+(\S+)\s+(\S+)/g)) nums.push(+m[1], +m[2], +m[3]);
+  return withNormals(new Float32Array(nums));
+}
+
+function withNormals(pos) {
+  const nrm = new Float32Array(pos.length);
+  for (let i = 0; i < pos.length; i += 9) {
+    const ax = pos[i + 3] - pos[i], ay = pos[i + 4] - pos[i + 1], az = pos[i + 5] - pos[i + 2];
+    const bx = pos[i + 6] - pos[i], by = pos[i + 7] - pos[i + 1], bz = pos[i + 8] - pos[i + 2];
+    let nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+    const l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
+    for (let k = 0; k < 9; k += 3) { nrm[i + k] = nx; nrm[i + k + 1] = ny; nrm[i + k + 2] = nz; }
+  }
+  return { pos, nrm, count: pos.length / 3 };
+}
+
+function boxStl([w, h, d]) {
+  const v = [[0, 0, 0], [w, 0, 0], [w, h, 0], [0, h, 0], [0, 0, d], [w, 0, d], [w, h, d], [0, h, d]];
+  const f = [[0, 2, 1], [0, 3, 2], [4, 5, 6], [4, 6, 7], [0, 1, 5], [0, 5, 4], [2, 3, 7], [2, 7, 6], [1, 2, 6], [1, 6, 5], [0, 4, 7], [0, 7, 3]];
+  return withNormals(new Float32Array(f.flatMap((t) => t.flatMap((i) => v[i]))));
+}
+
+function frameViewerHtml(id, fr) {
+  const st = ui.viewers[id] || (ui.viewers[id] = { yaw: -0.55, pitch: 0.3, dist: null, section: false, lift: 0 });
+  st.data = fr.viewer;
+  return `<div class="frame-viewer" data-testid="frame-viewer">
+    <canvas class="fv-canvas" data-viewer="${esc(id)}" aria-label="3D view of the frame with the layers"></canvas>
+    <div class="fv-controls small">
+      <label class="check"><input type="checkbox" data-fv="section" data-viewer="${esc(id)}" ${st.section ? "checked" : ""}> Cut away (half section)</label>
+      <label class="check">Slide the layers out <input type="range" min="0" max="100" value="${Math.round(st.lift * 100)}" data-fv="lift" data-viewer="${esc(id)}"></label>
+      <span class="muted">drag to turn · wheel to zoom</span><span class="muted fv-status" data-fv-status="${esc(id)}"></span>
+    </div></div>`;
+}
+
+const VS = `attribute vec3 p; attribute vec3 n; uniform mat4 mvp; uniform mat4 model; varying vec3 vw; varying vec3 vn;
+void main(){ vec4 w = model * vec4(p, 1.0); vw = w.xyz; vn = mat3(model) * n; gl_Position = mvp * w; }`;
+const FS = `precision mediump float; varying vec3 vw; varying vec3 vn; uniform vec3 color; uniform float cut; uniform float cutX;
+void main(){ if (cut > 0.5 && vw.x < cutX) discard; vec3 N = normalize(vn); if (!gl_FrontFacing) N = -N;
+  float l = 0.35 + 0.5 * max(dot(N, normalize(vec3(0.4, 0.7, 0.9))), 0.0) + 0.2 * max(dot(N, normalize(vec3(-0.6, 0.2, 0.5))), 0.0);
+  vec3 c = color * l; if (!gl_FrontFacing) c = color * 0.45; gl_FragColor = vec4(c, 1.0); }`;
+
+function mat4Mul(a, b) {  // column-major
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; }
+  return o;
+}
+function mat4FromRowMajor(m) { const o = new Float32Array(16); for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) o[c * 4 + r] = m[r * 4 + c]; return o; }
+function mat4Translate(x, y, z) { const o = new Float32Array(16); o[0] = o[5] = o[10] = o[15] = 1; o[12] = x; o[13] = y; o[14] = z; return o; }
+function mat4Perspective(fov, aspect, near, far) {
+  const f = 1 / Math.tan(fov / 2), o = new Float32Array(16);
+  o[0] = f / aspect; o[5] = f; o[10] = (far + near) / (near - far); o[11] = -1; o[14] = 2 * far * near / (near - far); return o;
+}
+function mat4LookAt(eye, at) {
+  const z = norm3(sub3(eye, at)), x = norm3(cross3([0, 1, 0], z)), y = cross3(z, x);
+  return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot3(x, eye), -dot3(y, eye), -dot3(z, eye), 1]);
+}
+const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm3 = (a) => { const l = Math.hypot(...a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255);
+
+function bindFrameViewers() {
+  for (const canvas of document.querySelectorAll("canvas.fv-canvas")) {
+    const id = canvas.dataset.viewer;
+    const st = ui.viewers[id];
+    if (!st || !st.data) continue;
+    if (st.canvas && st.canvas !== canvas) st.gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    st.canvas = canvas;
+    const gl = canvas.getContext("webgl", { antialias: true });
+    const status = $(`[data-fv-status="${CSS.escape(id)}"]`);
+    if (!gl) { if (status) status.textContent = "3D view needs WebGL, which this browser has turned off."; continue; }
+    st.gl = gl;
+    const prog = gl.createProgram();
+    for (const [type, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+      const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh); gl.attachShader(prog, sh);
+    }
+    gl.linkProgram(prog);
+    st.prog = prog;
+    st.meshes = [];
+    const [W, H, D] = st.data.frame_mm;
+    if (st.dist === null) st.dist = 2.1 * Math.max(W, H);
+    canvas.onpointerdown = (e) => {
+      canvas.setPointerCapture(e.pointerId);
+      const start = [e.clientX, e.clientY, st.yaw, st.pitch];
+      canvas.onpointermove = (m) => {
+        st.yaw = start[2] - (m.clientX - start[0]) * 0.008;
+        st.pitch = Math.max(-1.4, Math.min(1.4, start[3] + (m.clientY - start[1]) * 0.008));
+        drawFrameViewer(id);
+      };
+      canvas.onpointerup = () => { canvas.onpointermove = null; };
+    };
+    canvas.onwheel = (e) => { e.preventDefault(); st.dist = Math.max(0.4 * Math.max(W, H), Math.min(8 * Math.max(W, H), st.dist * (e.deltaY > 0 ? 1.12 : 1 / 1.12))); drawFrameViewer(id); };
+    const parts = st.data.parts;
+    if (status) status.textContent = "loading…";
+    Promise.all(parts.map((p) => (p.url ? loadStl(p.url) : Promise.resolve(boxStl(p.box_mm)))))
+      .then((meshes) => {
+        if (st.canvas !== canvas) return;
+        st.meshes = meshes.map((m, i) => {
+          const pb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, pb); gl.bufferData(gl.ARRAY_BUFFER, m.pos, gl.STATIC_DRAW);
+          const nb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, nb); gl.bufferData(gl.ARRAY_BUFFER, m.nrm, gl.STATIC_DRAW);
+          return { pb, nb, count: m.count, part: parts[i] };
+        });
+        if (status) status.textContent = parts.some((p) => !p.url && p.kind === "sheet") ? "layers shown as outlines" : "";
+        drawFrameViewer(id);
+      })
+      .catch((err) => { if (status) status.textContent = `could not load the 3D files: ${err.message}`; });
+  }
+}
+
+function drawFrameViewer(id) {
+  const st = ui.viewers[id];
+  const gl = st?.gl;
+  if (!gl || !st.canvas.isConnected) return;
+  const canvas = st.canvas;
+  const dpr = window.devicePixelRatio || 1;
+  const w = Math.round(canvas.clientWidth * dpr), h = Math.round(canvas.clientHeight * dpr);
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  gl.viewport(0, 0, w, h);
+  gl.clearColor(0.96, 0.97, 0.98, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST);
+  gl.useProgram(st.prog);
+  const [W, H, D] = st.data.frame_mm;
+  // Sliding the layers out doubles the assembly's height at most: keep all of it in view.
+  const center = [W / 2, H / 2 + st.lift * (H + 15) * 0.75, D / 2];
+  const dist = st.dist * (1 + 1.5 * st.lift);
+  const eye = [center[0] + dist * Math.sin(st.yaw) * Math.cos(st.pitch), center[1] + dist * Math.sin(st.pitch), center[2] + dist * Math.cos(st.yaw) * Math.cos(st.pitch)];
+  const vp = mat4Mul(mat4Perspective(0.6, w / Math.max(h, 1), dist * 0.05, dist * 6), mat4LookAt(eye, center));
+  const loc = (n) => gl.getUniformLocation(st.prog, n);
+  const ap = gl.getAttribLocation(st.prog, "p"), an = gl.getAttribLocation(st.prog, "n");
+  gl.uniform1f(loc("cut"), st.section ? 1 : 0);
+  gl.uniform1f(loc("cutX"), W / 2);
+  const sheets = st.meshes.filter((m) => m.part.kind === "sheet").length;
+  let s = 0;
+  for (const m of st.meshes) {
+    let dy = 0;
+    if (m.part.kind === "sheet") { dy = st.lift * (H + 15) * (1 + 0.12 * (sheets - 1 - s)); s += 1; }
+    if (m.part.kind === "cap") dy = st.lift * (H + 15) * (1.4 + 0.12 * sheets);
+    const model = mat4Mul(mat4Translate(0, dy, 0), mat4FromRowMajor(m.part.matrix));
+    gl.uniformMatrix4fv(loc("model"), false, model);
+    gl.uniformMatrix4fv(loc("mvp"), false, vp);
+    gl.uniform3fv(loc("color"), hexRgb(m.part.color));
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.pb); gl.enableVertexAttribArray(ap); gl.vertexAttribPointer(ap, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, m.nb); gl.enableVertexAttribArray(an); gl.vertexAttribPointer(an, 3, gl.FLOAT, false, 0, 0);
+    gl.drawArrays(gl.TRIANGLES, 0, m.count);
+  }
+}
+
+function onFrameViewerInput(event) {
+  const el = event.target;
+  if (el.dataset.fv && el.dataset.viewer) {
+    const st = ui.viewers[el.dataset.viewer];
+    if (!st) return;
+    if (el.dataset.fv === "section") st.section = el.checked;
+    if (el.dataset.fv === "lift") st.lift = Number(el.value) / 100;
+    drawFrameViewer(el.dataset.viewer);
+  }
+}
+
+function frameChange(el) {
+  const key = el.dataset.frame;
+  const v = ui.frame.values || (ui.frame.values = {});
+  v[key] = el.type === "checkbox" ? el.checked : el.type === "number" ? (el.value === "" ? null : Number(el.value)) : el.value;
+  requestFramePlan(true);
+  if (key === "top_cap") render();  // shows or hides the cap's own settings
+  const count = $('[data-testid="frame-overrides"]');
+  if (count) { const n = frameOverrides(frameValues()); count.textContent = n ? `${n} changed` : "automatic"; }
+}
+
+function requestFramePlan(debounce = false) {
+  clearTimeout(ui.frame.timer);
+  if (debounce) { ui.frame.timer = setTimeout(() => requestFramePlan(false), 250); return; }
+  if (!ui.name || !ui.frame.on) return;
+  const seq = ++ui.frame.seq;
+  ui.frame.planning = true;
+  api("POST", `/api/projects/${encodeURIComponent(ui.name)}/frame`, { frame: frameValues(), process: kitProcessPayload() })
+    .then((plan) => { if (seq === ui.frame.seq) { ui.frame.plan = plan; ui.frame.planError = null; } })
+    .catch((err) => { if (seq === ui.frame.seq) { ui.frame.plan = null; ui.frame.planError = err.message; } })
+    .finally(() => {
+      if (seq !== ui.frame.seq) return;
+      ui.frame.planning = false;
+      const slot = $("#frame-plan");
+      if (slot) slot.innerHTML = framePlanHtml();
+      // Automatic fields show the value used (placeholder only: typing focus and values stay as they are).
+      for (const [key, auto] of Object.entries(FRAME_AUTO)) {
+        const input = $(`[data-frame="${key}"]`);
+        const used = ui.frame.plan ? auto(ui.frame.plan) : null;
+        if (input) input.placeholder = `auto${used != null ? ` · ${fmt(used, 1)}` : ""}`;
+      }
+      const button = $('[data-action="frame-preview"]');
+      if (button) button.disabled = !ui.frame.plan || ui.frame.plan.checks.some((r) => r.status === "FAIL") || busy();
+    });
+}
+
+function kitFrameSection(kit) {
+  const fr = kit.frame;
+  if (!fr) return "";
+  const ok = fr.status === "FRAME_VALID";
+  return kitSection(kit, "frame", "Display frame", `${badge(ok ? "ok" : "bad", ok ? "checked" : "problems")} ${fr.frame_mm.map((v) => fmt(v, 1)).join(" × ")} mm${fr.cap ? " · top cap" : ""}${fr.text ? ` · “${esc(fr.text)}”` : ""}`,
+    frameResult(fr, `kit-${kit.id}`, true));
+}
+
+// -- perimeter band texts: the width comes from the planner's grid for the sheet in question (server:
+// ``StackGrid``), never a fixed number; without a geometry the text stays generic.
+const mm2 = (v) => String(+Number(v).toFixed(2));
+const mmFloor2 = (v) => String(Math.floor(Number(v) * 100 + 1e-9) / 100);  // a limit: never above the true value
+const importKey = () => `${ui.importSize.outer}|${ui.importSize.scale}${ui.importSize.height ? `|${ui.importSize.height}` : ""}`;
+
+function importBandText() {
+  const g = ui.importGeom.key === importKey() ? ui.importGeom.geom : null;
+  if (ui.importGeom.key !== importKey() && ui.importGeom.pending !== importKey()) queueMicrotask(requestImportGeometry);
+  if (!g) return "Artwork inside a border band that follows the sheet size";
+  return `Artwork ${mm2(g.artwork_mm[0])} × ${mm2(g.artwork_mm[1])} mm inside a ${mm2(g.perimeter_band_mm)} mm border`;
+}
+
+// The size whose answer is shown ("" while it is being measured): lets tests wait for a settled note.
+const importMeasured = () => (ui.importGeom.key === importKey() && !ui.importGeom.pending ? importKey() : "");
+
+function showImportBand() {
+  const el = $("#import-band");
+  if (el) { el.textContent = importBandText(); el.dataset.measured = importMeasured(); }
+}
+
+function requestImportGeometry() {
+  const key = importKey();
+  if (ui.importGeom.key === key || ui.importGeom.pending === key) return;
+  ui.importGeom.pending = key;
+  const seq = ++ui.importGeom.seq;
+  const q = new URLSearchParams({ outer_mm: ui.importSize.outer, scale: ui.importSize.scale });
+  if (ui.importSize.height) q.set("height_mm", ui.importSize.height);  // a rectangular project's sheet
+  api("GET", `/api/sheet-geometry?${q}`)
+    .then((geom) => { if (seq === ui.importGeom.seq) Object.assign(ui.importGeom, { key, geom }); })
+    .catch(() => { if (seq === ui.importGeom.seq) Object.assign(ui.importGeom, { key, geom: null }); })
+    .finally(() => { if (seq === ui.importGeom.seq) { ui.importGeom.pending = null; showImportBand(); } });
+}
+
+function onImportSizeInput(e) {
+  if (e.target.id !== "f-outer" && e.target.id !== "f-scale" && e.target.id !== "f-height") return;
+  ui.importSize = { outer: $("#f-outer").value, scale: $("#f-scale").value, height: $("#f-height")?.value || "" };
+  showImportBand();  // generic until the new size is measured
+  clearTimeout(ui.importGeom.timer);
+  ui.importGeom.timer = setTimeout(requestImportGeometry, 250);
+}
+
+// The reviewed sheets' band (rim edits are checked against it on the server).
+const draftBand = () => ui.state?.draft?.geometry?.perimeter_band_mm ?? null;
+
+function rimTip(sheet) {
+  const band = draftBand();
+  if (band == null) return "Optional raised border on the shared perimeter band around the artwork. Off by default and never required. With all layers the setting is one edit (one undo step).";
+  const now = sheet.rim ? ` This layer: ${mm2(sheet.rim.width_mm)} mm of it.` : "";
+  return `Optional raised border on the shared ${mm2(band)} mm perimeter band (up to ${mmFloor2(band)} mm wide).${now} Off by default and never required. With all layers the setting is one edit (one undo step).`;
+}
+
 // -------------------------------------------------------------------------- actions
 function projectDeleteConfirm(name) {
   const folder = ui.info ? `${ui.info.workspace}/${name}` : name;
   return `<div class="kit-confirm" role="alertdialog" aria-label="Confirm project deletion" data-testid="project-confirm-delete">
-    <p><strong>Delete project “${esc(name)}” permanently?</strong></p>
+    <p><strong>Delete project “${esc(projectShown(name))}” permanently?</strong></p>
     <p class="small">This removes the project folder <code>${esc(folder)}</code> and everything in it: the copy of the image made at import, proposals, previous attempts, the review and its edit history, printability estimates and print kits. It cannot be undone. The original image file you imported from elsewhere on your computer is not touched.</p>
     <div class="row"><button class="danger-fill" data-action="delete-project-confirmed" data-project="${esc(name)}" data-testid="project-delete-confirm">Delete project permanently</button>
       <button data-action="delete-project-cancel" data-testid="project-delete-cancel">Cancel</button></div>
@@ -4085,6 +5453,7 @@ function editOp(op, label) {
 }
 
 async function onClick(event) {
+  if (ui.downloadMenu && !event.target.closest?.(".split-btn")) { ui.downloadMenu = null; render(); }
   if (event.target.matches("img.img")) {
     window.open(event.target.src, "_blank", "noopener");
     return;
@@ -4097,6 +5466,7 @@ async function onClick(event) {
   switch (a) {
     case "tab":
       event.preventDefault();
+      if (el.dataset.tab === "import" && ui.tab !== "import") ui.importFrom = ui.tab;
       setTab(el.dataset.tab);
       if (el.dataset.focus === "artwork") ui.sections.artwork = true;
       if (el.dataset.focus === "candidates") ui.sections.candidates = true;
@@ -4135,7 +5505,7 @@ async function onClick(event) {
       break;
     }
     case "upscale-preview": submit(`${project}/upscale/preview`, { factor: ui.upscaleFactor }); break;
-    case "resize-analyze": submit(`${project}/resize/analyze`, { process: processPayload(), bambu_printer: (ui.resizePrinter ?? ui.state.resize?.analysis?.bambu_printer) || null }); break;
+    case "resize-analyze": submit(`${project}/resize/analyze`, { process: kitProcessPayload(), bambu_printer: kitPrinter()?.preset || null }); break;
     case "resize-preview": submit(`${project}/resize/preview`, { width_mm: Number($("#resize-width").value), height_mm: Number($("#resize-height").value) }); break;
     case "resize-search": submit(`${project}/resize/search`, {}); break;
     case "resize-retry": {
@@ -4181,9 +5551,20 @@ async function onClick(event) {
       break;
     case "verify": submit(`${project}/verify`, {}); break;
     case "reload": await loadState(); render(); break;
-    case "run-printability": submit(`${project}/printability`, { process: processPayload() }); break;
+    case "run-printability": submit(`${project}/printability`, { process: kitProcessPayload() }); break;
+    case "printer-settings":  // the printer is chosen once, in the Export build form
+      event.preventDefault();
+      setTab("kit");
+      ui.sections["kit-build"] = true;
+      render();
+      document.querySelector('[data-testid="printer-option"]')?.scrollIntoView({ block: "center" });
+      break;
     case "build-kit":
-      submit(`${project}/kits`, { process: processPayload(), bambu_printer: ui.bambu ? (ui.bambuPrinter || ui.info.bambu.default_printer) : null });
+      submit(`${project}/kits`, { process: kitProcessPayload(), bambu_printer: kitBambuOn() ? kitPrinter().preset : null,
+                                  frame: ui.frame.on ? frameValues() : null });
+      break;
+    case "frame-preview":
+      submit(`${project}/frame/preview`, { frame: frameValues(), process: kitProcessPayload() });
       break;
     case "verify-kit":
       try { ui.kitChecks[el.dataset.kit] = await api("POST", `${project}/kits/${encodeURIComponent(el.dataset.kit)}/verify`, {}); render(); } catch (err) { showError(err); }
@@ -4209,6 +5590,9 @@ async function onClick(event) {
       if (el.dataset.mode !== "eyedropper" && el.dataset.mode !== ui.art.mode && !(await finalizeShape())) break;
       const s = ui.art;  // a pending shape became an edit: a new tool starts clean
       if (el.dataset.mode === "eyedropper") s.prevMode = s.mode === "eyedropper" ? s.prevMode : s.mode;
+      if ((el.dataset.mode === "move") !== (s.mode === "move")) {  // Move works on one region of its own
+        Object.assign(s, { regions: [], selection: null, preview: null, move: null, moveFill: null, moveDrag: null });
+      }
       s.mode = el.dataset.mode;
       s.gap = null;
       s.stroke = null;
@@ -4233,6 +5617,9 @@ async function onClick(event) {
     }
     case "zoom-fit": zoomView(el.dataset.viewKey, "fit"); break;
     case "art-color": await artworkChoose(el.dataset.color, "palette"); break;
+    case "art-move-fill": ui.art.moveFill = el.dataset.color; render(); break;
+    case "art-scale-apply": await artworkScaleApply(); break;
+    case "art-scale-cancel": scaleCancel(); break;
     case "art-cancel": ui.art = keepArtView(); render(); break;
     case "insp-select": selectIssue(el.dataset.issue); break;
     case "insp-goto": selectIssue(el.dataset.issue); break;  // the same place on another layer
@@ -4292,13 +5679,71 @@ async function onClick(event) {
     case "art-fit-accept": ui.fit.acceptLoss = !ui.fit.acceptLoss; await fitCommit(); break;
     case "art-fit-bg": if (ui.fit.manual) { ui.fit.manual.background = el.dataset.color; await fitCommit(); } break;
     case "art-fit-apply": await fitApply(); break;
-    case "toggle-kit-build": ui.kitBuildOpen = !ui.kitBuildOpen; render(); break;
+    case "kit-row": ui.kitRowsOpen[el.dataset.kit] = !ui.kitRowsOpen[el.dataset.kit]; render(); break;
+    case "reimport": await reimportCheck(); break;
+    case "reimport-confirmed": await reimportApply(); break;
+    case "reimport-cancel": if (ui.reimport) ui.reimport.confirm = null; render(); break;
+    case "reimport-back":  // back to the project: the form's changes are dropped, nothing was applied
+      ui.reimport = null; ui.upload = null;
+      setTab(ui.importFrom && ui.importFrom !== "import" && tabEnabled(ui.importFrom) ? ui.importFrom : defaultTab());
+      render();
+      break;
+    case "reimport-keep-image": ui.upload = null; if (ui.reimport) ui.reimport.confirm = null; render(); break;
+    case "rename-start":
+      ui.renaming = { project: ui.name, value: shownName(ui.state), error: null, saving: false, selected: false };
+      render();
+      break;
+    case "rename-save": await saveRename(); break;
+    case "rename-cancel": ui.renaming = null; render(); break;
+    case "download-menu": ui.downloadMenu = ui.downloadMenu === el.dataset.kit ? null : el.dataset.kit; render(); break;
+    case "kit-prepare-download":  // make the layer STEP files (a job), then download the chosen format
+      event.preventDefault();
+      try { localStorage.setItem(DOWNLOAD_STORE, el.dataset.format); } catch { /* storage unavailable */ }
+      ui.downloadMenu = null;
+      ui.pendingDownload = { kit: el.dataset.kit, format: el.dataset.format };
+      submit(`${project}/kits/${encodeURIComponent(el.dataset.kit)}/step`, {});
+      break;
+    case "kit-step":  // make the layer STEP files only (Layers & files)
+      event.preventDefault();
+      submit(`${project}/kits/${encodeURIComponent(el.dataset.kit)}/step`, {});
+      break;
+    case "download-pick":  // the link downloads; the choice becomes the default
+      try { localStorage.setItem(DOWNLOAD_STORE, el.dataset.format); } catch { /* storage unavailable */ }
+      ui.downloadMenu = null;
+      setTimeout(render, 0);
+      break;
+    case "kit-open-checks": {
+      event.preventDefault?.();
+      ui.sections[`kit-checks-${el.dataset.kit}`] = true;
+      render();
+      document.querySelector(`[data-section="kit-checks-${CSS.escape(el.dataset.kit)}"]`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+      break;
+    }
     default: break;
   }
 }
 
 function onChange(event) {
   const el = event.target;
+  if (el.id === "frame-on") {
+    ui.frame.on = el.checked;
+    ui.frame.plan = null; ui.frame.planError = null;
+    render();
+    return;
+  }
+  if (el.id === "frame-name-on") {
+    // Off sends no text (the frame has a plain bottom bezel); the typed name comes back when switched on again.
+    const v = ui.frame.values || (ui.frame.values = {});
+    if (el.checked) v.text = ui.frame.nameDraft ?? "";
+    else { ui.frame.nameDraft = frameValues().text || ""; v.text = ""; }
+    ui.frame.named = el.checked;
+    requestFramePlan(true);
+    render();
+    if (el.checked) $('[data-testid="frame-text"]')?.focus();
+    return;
+  }
+  if (el.dataset.frame) { frameChange(el); return; }
+  if (el.dataset.fv) return;  // 3D view controls (handled on input)
   if (el.id === "project-select") {
     location.hash = el.value ? `#/${encodeURIComponent(el.value)}` : "#/";
   } else if (["insp-kind", "insp-severity", "insp-status"].includes(el.id)) {
@@ -4316,14 +5761,23 @@ function onChange(event) {
     const angle = Number($("#art-angle")?.value);
     const length = Number($("#art-length")?.value);
     if (Number.isFinite(angle) && length > 0) setShapeGeometry(angle, length);
+  } else if (el.id === "art-scale-lock") {
+    ui.art.scaleLock = el.checked;
+    if (ui.art.scale && el.checked) {  // linked again: the width's percentage for both sides
+      const [h, w] = boxSize(ui.art.move.region.bbox_px);
+      const f = ui.art.scale.size[1] / w;
+      ui.art.scale = { size: [Math.max(1, Math.round(h * f)), ui.art.scale.size[1]] };
+    }
+    render();
+  } else if (el.id === "art-scale-pct" || el.id === "art-scale-w" || el.id === "art-scale-h") {
+    scaleFromFields();
   } else if (el.id === "f-plan-later") {
     ui.planLater = el.checked;  // no re-render: that would reset the other import fields
     const button = $('[data-action="create"]');
-    if (button) button.textContent = ui.planLater ? "Import and prepare artwork" : "Import and propose layers";
+    if (button) button.textContent = importLabel();
+    syncReimportAction();  // the open project's Import form
   } else if (el.id === "p-rim-all") {
     ui.rimAll = el.checked;
-  } else if (el.id === "resize-printer") {
-    ui.resizePrinter = el.value;
   } else if (el.id === "resize-width" || el.id === "resize-height") {
     ui.resizeSize = [Number($("#resize-width").value), Number($("#resize-height").value)];
   } else if (el.dataset.resizeApprove) {
@@ -4354,8 +5808,13 @@ function onChange(event) {
   } else if (el.id === "kit-bambu") {
     ui.bambu = el.checked;
     render();
-  } else if (el.id === "kit-bambu-printer") {
-    ui.bambuPrinter = el.value;
+  } else if (el.id === "kit-printer") {
+    // One printer for the kit: a Bambu printer turns its project on again by default and sets the bed.
+    ui.kitPrinter = el.value;
+    ui.bambu = null;
+    try { localStorage.setItem(PRINTER_STORE, el.value); } catch { /* storage unavailable: kept for this session */ }
+    ui.frame.plan = null; ui.frame.planError = null;
+    render();
   } else if (el.dataset.action === "preset") {
     ui.process = { ...ui.info.process_presets[Number(el.value)] };
     render();
@@ -4374,12 +5833,47 @@ async function main() {
   document.addEventListener("click", onClick);
   document.addEventListener("change", onChange);
   document.addEventListener("keydown", onLayerKey);
+  document.addEventListener("keydown", (e) => {  // project name field: Enter saves, Escape cancels
+    if (e.target.id !== "rename-input" || !ui.renaming) return;
+    if (e.key === "Enter") { e.preventDefault(); saveRename(); }
+    else if (e.key === "Escape") { e.preventDefault(); ui.renaming = null; render(); }
+  });
+  document.addEventListener("input", (e) => {
+    if (e.target.id === "rename-input" && ui.renaming) { ui.renaming.value = e.target.value; ui.renaming.error = null; }
+    // A pending resize follows typed percentages at once (a new one starts on Enter / leaving the field).
+    if (["art-scale-pct", "art-scale-w", "art-scale-h"].includes(e.target.id) && ui.art.scale) scaleFromFields();
+  });
+  const REIMPORT_FIELDS = { "f-outer": "outer_mm", "f-height": "outer_height_mm", "f-scale": "scale", "f-thick": "thickness_mm",
+    "f-colors": "max_colors", "f-material": "material_width_mm", "f-cutout": "cutout_width_mm" };
+  for (const type of ["input", "change"]) {
+    document.addEventListener(type, (e) => {  // the open project's Import form keeps what was typed
+      const key = REIMPORT_FIELDS[e.target.id];
+      if (!key || ui.tab !== "import" || !ui.reimport) return;
+      ui.reimport.values[key] = e.target.value;
+      ui.reimport.note = null;
+      $('[data-testid="reimport-note"]')?.remove();
+      if (ui.reimport.confirm) { ui.reimport.confirm = null; render(); }  // the check no longer applies
+      else syncReimportAction();
+    });
+  }
+  document.addEventListener("keydown", (e) => {  // Escape closes the download menu (focus back on its arrow)
+    if (e.key !== "Escape" || !ui.downloadMenu) return;
+    const kit = ui.downloadMenu;
+    ui.downloadMenu = null;
+    render();
+    document.querySelector(`[data-action="download-menu"][data-kit="${CSS.escape(kit)}"]`)?.focus();
+  });
   // Remember sections the user opens or closes (only clicks: renders also toggle <details>).
   document.addEventListener("click", (e) => {
     const details = e.target.closest("summary")?.parentElement;
     if (details?.dataset.section) ui.sections[details.dataset.section] = !details.open;
   });
   window.addEventListener("hashchange", route);
+  document.addEventListener("input", onFrameViewerInput);
+  document.addEventListener("input", onImportSizeInput);
+  // A 3D view inside a folded section has no size until the section opens.
+  document.addEventListener("toggle", (e) => { for (const c of e.target.querySelectorAll?.("canvas.fv-canvas") || []) drawFrameViewer(c.dataset.viewer); }, true);
+  window.addEventListener("resize", () => { for (const id of Object.keys(ui.viewers)) drawFrameViewer(id); });
   window.addEventListener("resize", () => { applyView("edit"); applyArtView(); applyView("insp"); });
   document.addEventListener("keydown", onArtKey);
   document.addEventListener("keyup", onArtKey);

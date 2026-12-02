@@ -474,7 +474,9 @@ try {
   step("paint tools", { history: paint.history.split(String.fromCharCode(10)).length });
 
   // 8. Explicit planning from the edited artwork; palette and measured sheet count shown.
-  results.replan_label = await text('[data-testid="art-replan-button"]');
+  // One planning action in the editor: the callout's button (no second "Plan sheets" panel below it).
+  results.replan_label = await text('[data-testid="art-try-again"]');
+  results.replan_buttons = await evaluate(`document.querySelectorAll('[data-testid="artwork-panel"] [data-action="art-replan"]').length`);
   await clickSel('[data-testid="art-try-again"]');
   await waitFor(`document.querySelector('[data-testid="job-banner"]')`, "replan job", 15000);
   await waitFor(`${bodyHas("Ready for review")} && ${idle} && document.querySelector('[data-testid="artwork-check"]')`, "replanned", 300000);
