@@ -1583,7 +1583,9 @@ follow the light-blue body). Not user approved; no CAD exported.
   cached vs per-pixel 0 of 1,048,576 differ, 17 details in 5 groups, peak memory 399 MB (was 490 MB), intake
   21-35 s vs 25-41 s for the unchanged code (same noisy machine); browser check on a temporary copy of its image:
   group choice, one override, re-run (one shared new color), no console errors.  Tests: new
-  tests/test_color_matching.py 17 PASS (unit; its browser test not yet run).  Targeted run of test_refinement_and_
-  details, test_speckle_cleanup, test_l1_propose, test_upscale_retry, test_physical_resize, test_artwork_fit,
-  test_artwork_resize, test_issue_inspector, test_plan_checkpoint: stopped by the system for low memory at ~91 %
-  with 74 PASS, 0 FAIL; the remaining tests did not run.  Not committed; exe not rebuilt.
+  tests/test_color_matching.py 18 PASS including its browser test (tests/e2e/drive_details.mjs).  Targeted run,
+  one file at a time after a first combined run was stopped for low memory: test_flat_color_workflow 3,
+  test_refinement_and_details 8, test_speckle_cleanup 8, test_l1_propose 9, test_upscale_retry 9,
+  test_physical_resize 10, test_artwork_fit 14, test_artwork_resize 11, test_issue_inspector 5,
+  test_plan_checkpoint 5: 100 PASS, 0 FAIL, 0 SKIP together with test_color_matching.  Committed b9e7c36; exe not
+  rebuilt.

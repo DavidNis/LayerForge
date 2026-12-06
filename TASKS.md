@@ -476,7 +476,7 @@ No complete UI/server, arbitrary photographic depth estimation, frame design, gl
 - [x] Cached CIEDE2000 nearest palette color in snap_to_palette and intake._nearest_palette (8-bit thresholds kept).
 - [x] Flat-piece rule in the existing color_not_in_palette review; reported only, default unchanged.
 - [x] Presentation groups (merge_delta) with one choice per group and per-piece choices; Chuma checked read-only.
-- [x] tests/test_color_matching.py: 17 unit tests PASS.
-- [ ] Browser test test_browser_group_choice_applies_to_every_piece_and_pieces_stay_independent (not run yet).
-- [ ] Finish the targeted run (stopped for low memory at ~91 %, 74 PASS, 0 FAIL).
-- [ ] User review of the 8 shading fragments reported on Chuma (useful or noise); commit after review.
+- [x] tests/test_color_matching.py: 18 PASS, including the browser test.
+- [x] Targeted run, one file at a time: 100 PASS, 0 FAIL, 0 SKIP.
+- [ ] User review of the 8 shading fragments reported on Chuma (useful or noise).
+- [x] Commit (b9e7c36).
