@@ -1352,36 +1352,82 @@ function detailChoice(p, d) {
   return ui.detailChoices[d.id] || p.detail_decisions?.[d.id] || { action: d.action.action, color: d.action.color };
 }
 
+const DETAIL_KIND = { color_not_in_palette: "color not in the palette", removed_by_cleanup: "removed by speckle cleanup" };
+
+// The choice radios and color for one detail (data-detail) or a whole group (data-detail-group).
+function detailChoiceCell(kind, key, attr, c, fallbackColor, reviewing, note = "") {
+  const opt = (value, label) => `<label class="check small"><input type="radio" name="${esc(`${attr}-${key}`)}" value="${value}" data-${attr}="${esc(key)}" ${c.action === value ? "checked" : ""} ${reviewing ? "disabled" : ""}> ${label}</label>`;
+  return `<td class="small"><div class="stack" style="gap:2px">${note}
+        ${opt("preserve", kind === "color_not_in_palette" ? "Preserve (own color, adds a filament)" : "Preserve")}
+        ${opt("remove", kind === "color_not_in_palette" ? "Remove (take the surrounding color)" : "Remove")}
+        ${opt("adjust", "Adjust to color")}
+        <input type="color" value="${esc((c.color || fallbackColor).toLowerCase())}" data-${attr}-color="${esc(key)}" ${c.action === "adjust" && !reviewing ? "" : "disabled"}>
+      </div></td>`;
+}
+
+function detailRow(p, d, i, reviewing, locked) {
+  const c = detailChoice(p, d);
+  return `<tr data-testid="intake-detail" data-detail="${esc(d.id)}">
+      <td>${i + 1}</td>
+      <td style="width:${locked ? 200 : 360}px;min-width:${locked ? 160 : 240}px"><img class="img" style="max-width:${locked ? 200 : 360}px" src="${esc(d.image_url)}" alt="original | default intake | as planned" loading="lazy"></td>
+      <td class="small"><strong>${esc(DETAIL_KIND[d.kind] || d.kind)}</strong><br>
+        ${swatch(d.original_hex)} ${esc(d.original_hex)} → ${swatch(d.processed_hex)} ${esc(d.processed_hex)} by default<br>
+        ${fmt(d.area_mm2, 2)} mm² · ${fmt(d.width_mm, 2)} mm wide${d.size_notes.length ? `<br><span class="muted">${esc(d.size_notes.join("; "))} (size only; the printability estimate is separate)</span>` : ""}<br>
+        Planned: ${swatch(d.result_hex)} ${esc(d.result_hex)} ${d.action.default ? badge("neutral", "default") : badge("ok", "your choice")}</td>
+      ${detailChoiceCell(d.kind, d.id, "detail", c, d.processed_hex, reviewing)}
+    </tr>`;
+}
+
+// Details of one kind with near-identical original colors share a group (intake ``group_details``): one row
+// applies a choice to all of them; the pieces stay listed (collapsed) with their own choices.
+function detailGroupRows(p, members, reviewing, locked) {
+  const [first] = members;
+  const gid = first.d.group;
+  const choices = members.map(({ d }) => detailChoice(p, d));
+  // Adjusting a piece to the color it gets anyway is the same choice for every piece ("keep"), whatever that color is.
+  const key = (c, d) => (c.action !== "adjust" ? c.action
+    : (c.color || "").toUpperCase() === d.processed_hex.toUpperCase() ? "adjust|keep" : `adjust|${(c.color || "").toUpperCase()}`);
+  const same = members.every(({ d }, k) => key(choices[k], d) === key(choices[0], first.d));
+  const uniq = (list) => [...new Set(list)];
+  const area = members.reduce((sum, { d }) => sum + d.area_mm2, 0);
+  const shown = (hexes) => hexes.slice(0, 3).map((h) => swatch(h)).join("") + (hexes.length > 3 ? "…" : "");
+  const planned = uniq(members.map(({ d }) => d.result_hex));
+  const anyChoice = members.some(({ d }) => !d.action.default);
+  return `<tr data-testid="intake-detail-group" data-detail-group="${esc(gid)}">
+      <td>${members.map(({ i }) => i + 1).join(", ")}</td>
+      <td style="width:${locked ? 200 : 360}px;min-width:${locked ? 160 : 240}px"><img class="img" style="max-width:${locked ? 200 : 360}px" src="${esc(first.d.image_url)}" alt="first piece: original | default intake | as planned" loading="lazy"></td>
+      <td class="small"><strong>${members.length} × ${esc(DETAIL_KIND[first.d.kind] || first.d.kind)}</strong><br>
+        ${shown(uniq(members.map(({ d }) => d.original_hex)))} similar colors → ${shown(uniq(members.map(({ d }) => d.processed_hex)))} by default<br>
+        ${fmt(area, 2)} mm² in all<br>
+        Planned: ${shown(planned)} ${anyChoice ? badge("ok", "your choice") : badge("neutral", "default")}</td>
+      ${detailChoiceCell(first.d.kind, gid, "detail-group", same ? choices[0] : { action: "" }, first.d.processed_hex, reviewing,
+        same ? "" : '<span class="muted" data-testid="detail-group-mixed">The pieces have different choices.</span>')}
+    </tr>
+    <tr data-testid="intake-detail-group-pieces"><td colspan="4"><details data-section="detail-group-${esc(gid)}" ${openAttr(`detail-group-${gid}`)}>
+      <summary class="small">Choose for each of the ${members.length} pieces</summary>
+      <table><tbody>${members.map(({ d, i }) => detailRow(p, d, i, reviewing, locked)).join("")}</tbody></table>
+    </details></td></tr>`;
+}
+
 function detailsPanel(p, reviewing) {
   const details = p.details || [];
   if (!details.length) return "";
-  const kindLabel = { color_not_in_palette: "color not in the palette", removed_by_cleanup: "removed by speckle cleanup" };
   const locked = Boolean(reviewing || p.intake_rerun_blocked);
   const changed = details.some((d) => {
     const c = detailChoice(p, d);
     return c.action !== d.action.action || (c.action === "adjust" && (c.color || "").toUpperCase() !== (d.action.color || "").toUpperCase());
   });
-  const rows = details.map((d, i) => {
-    const c = detailChoice(p, d);
-    const name = `detail-${d.id}`;
-    const opt = (value, label) => `<label class="check small"><input type="radio" name="${esc(name)}" value="${value}" data-detail="${esc(d.id)}" ${c.action === value ? "checked" : ""} ${reviewing ? "disabled" : ""}> ${label}</label>`;
-    return `<tr data-testid="intake-detail" data-detail="${esc(d.id)}">
-      <td>${i + 1}</td>
-      <td style="width:${locked ? 200 : 360}px;min-width:${locked ? 160 : 240}px"><img class="img" style="max-width:${locked ? 200 : 360}px" src="${esc(d.image_url)}" alt="original | default intake | as planned" loading="lazy"></td>
-      <td class="small"><strong>${esc(kindLabel[d.kind] || d.kind)}</strong><br>
-        ${swatch(d.original_hex)} ${esc(d.original_hex)} → ${swatch(d.processed_hex)} ${esc(d.processed_hex)} by default<br>
-        ${fmt(d.area_mm2, 2)} mm² · ${fmt(d.width_mm, 2)} mm wide${d.size_notes.length ? `<br><span class="muted">${esc(d.size_notes.join("; "))} (size only; the printability estimate is separate)</span>` : ""}<br>
-        Planned: ${swatch(d.result_hex)} ${esc(d.result_hex)} ${d.action.default ? badge("neutral", "default") : badge("ok", "your choice")}</td>
-      <td class="small"><div class="stack" style="gap:2px">
-        ${opt("preserve", d.kind === "color_not_in_palette" ? "Preserve (own color, adds a filament)" : "Preserve")}
-        ${opt("remove", d.kind === "color_not_in_palette" ? "Remove (take the surrounding color)" : "Remove")}
-        ${opt("adjust", "Adjust to color")}
-        <input type="color" value="${esc((c.color || d.processed_hex).toLowerCase())}" data-detail-color="${esc(d.id)}" ${c.action === "adjust" && !reviewing ? "" : "disabled"}>
-      </div></td>
-    </tr>`;
-  }).join("");
+  const groups = new Map();
+  details.forEach((d, i) => {
+    const g = d.group || d.id;
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push({ d, i });
+  });
+  const rows = [...groups.values()].map((members) => (members.length === 1
+    ? detailRow(p, members[0].d, members[0].i, reviewing, locked)
+    : detailGroupRows(p, members, reviewing, locked))).join("");
   return `<details class="panel section" data-section="intake-details" data-testid="intake-details" ${openAttr("intake-details", !reviewing && changed)}>
-    <summary><h3>Details changed by intake ${badge(locked ? "neutral" : "warn", `${details.length}`)}</h3>
+    <summary><h3>Details changed by intake ${badge(locked ? "neutral" : "warn", `${groups.size}`)}</h3>
       <span class="small muted">original | default intake | as planned · nothing is discarded without your choice</span></summary>
     <div class="section-body stack">
       <p class="small muted">Removed pieces (e.g. eye whites) are kept by default, however small. Colors missing from the palette (e.g. lips, gold) keep the nearest palette color until you choose: preserving one adds its color as a new filament.${p.palette_added?.length ? ` Added by your choices: ${p.palette_added.map((h) => `${swatch(h)} ${esc(h)}`).join(" ")}.` : ""}</p>
@@ -4905,7 +4951,7 @@ function kitFilesSection(kit) {
     <td>${fmt(r.assembly_z0_mm, 2)}–${fmt(r.assembly_z1_mm, 2)} mm</td><td>${fmt(r.estimated_filament_g)} g</td>
     <td><a href="${esc(`${kit.base_url}/${r.file_stl}`)}" download>STL</a> · ${stepLink(kit, r)}</td></tr>`).join("");
   const frameRows = fr ? fr.files.map((f) => `<tr data-testid="kit-frame-file"><td class="muted">frame</td>
-    <td>${fr.config?.color ? swatch(fr.config.color) : ""} <span class="mono">${esc(f.part)}</span></td>
+    <td>${f.color || fr.config?.color ? swatch(f.color || fr.config.color) : ""} <span class="mono">${esc(f.part)}</span></td>
     <td colspan="4" class="small muted">printed as ${f.print_size_mm.map((x) => fmt(x, 1)).join(" × ")} mm</td>
     <td><a href="${esc(f.stl_url)}" download>STL</a> · <a href="${esc(f.step_url)}" download>STEP</a></td></tr>`).join("") : "";
   const level = !b || b.status !== "WRITTEN" ? "" : b.validation === "BAMBU_STUDIO_CLI_VERIFIED" ? badge("ok", "loaded and sliced by Bambu Studio")
@@ -5046,7 +5092,8 @@ function frameOption() {
     ${f.on ? `
       <div class="row">
         <label class="check"><input type="checkbox" id="frame-name-on" data-testid="frame-name-on" ${named ? "checked" : ""}> Add a name</label>
-        ${named ? `<input type="text" maxlength="40" data-frame="text" value="${esc(v.text)}" placeholder="Name on the bottom bezel" aria-label="Name on the bottom bezel" data-testid="frame-text">` : ""}
+        ${named ? `<input type="text" maxlength="40" data-frame="text" value="${esc(v.text)}" placeholder="Name on the bottom bezel" aria-label="Name on the bottom bezel" data-testid="frame-text">
+          <input type="color" data-frame="text_color" value="${esc((v.text_color || v.color || "#f4f4f0").toLowerCase())}" aria-label="Name color" title="Name color" data-testid="frame-text-color">` : ""}
       </div>
       <div id="frame-plan">${framePlanHtml()}</div>
       <div class="row"><button data-action="frame-preview" data-testid="frame-preview" ${fails || busy() ? "disabled" : ""}>${prev ? "Update 3D preview" : "Preview frame in 3D"}</button>
@@ -5084,7 +5131,7 @@ function frameNamed(v) {
 function frameOverrides(v) {
   const d = ui.state.frame?.defaults || {};
   const norm = (x) => (x === "" || x === undefined ? null : x);
-  return Object.keys(d).filter((k) => k !== "text" && norm(v[k]) !== norm(d[k])).length;
+  return Object.keys(d).filter((k) => k !== "text" && k !== "text_color" && norm(v[k]) !== norm(d[k])).length;
 }
 
 function frameResult(fr, id, inKit = false) {
@@ -5795,6 +5842,19 @@ function onChange(event) {
     render();
   } else if (el.dataset.testid === "widen-choice") {
     ui.widenChoice = el.checked;
+    render();
+  } else if (el.dataset.detailGroup && el.type === "radio") {  // one choice for every piece of a group
+    const p = ui.state.proposal;
+    const members = p.details.filter((x) => (x.group || x.id) === el.dataset.detailGroup);
+    for (const d of members) {
+      const current = detailChoice(p, d);
+      ui.detailChoices[d.id] = { action: el.value, ...(el.value === "adjust" ? { color: (current.color || d.processed_hex).toUpperCase() } : {}) };
+    }
+    render();
+  } else if (el.dataset.detailGroupColor) {
+    for (const d of ui.state.proposal.details.filter((x) => (x.group || x.id) === el.dataset.detailGroupColor)) {
+      ui.detailChoices[d.id] = { action: "adjust", color: el.value.toUpperCase() };
+    }
     render();
   } else if (el.dataset.detail && el.type === "radio") {
     const p = ui.state.proposal;

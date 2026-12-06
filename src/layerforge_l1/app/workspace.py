@@ -2187,6 +2187,7 @@ class Workspace:
             "collisions": {"pass": report["collisions"]["pass"], "max_mm3": report["collisions"]["max_mm3"],
                            "count": len(report["collisions"]["rows"])},
             "files": [{**{k: row[k] for k in ("part", "print_size_mm", "step_valid", "stl_watertight")},
+                       **({"color": row["color"]} if row.get("color") else {}),
                        "stl_url": self.url(name, f"{base}/{row['file_stl']}"),
                        "step_url": self.url(name, f"{base}/{row['file_step']}")} for row in report["parts"]],
             "section_url": self.url(name, f"{base}/{report['section']['file']}"),

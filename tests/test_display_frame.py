@@ -268,6 +268,56 @@ def test_embossed_text_is_one_part_and_stands_on_the_front(tmp_path) -> None:
     assert body["print_size_mm"][2] == pytest.approx(report["frame_mm"][2] + config.text_depth_mm, abs=1e-3)
 
 
+@pytest.fixture(scope="module")
+def named(tmp_path_factory):
+    """The same frame with the name in its own color, engraved and embossed."""
+
+    out = tmp_path_factory.mktemp("named")
+    reports = {}
+    for style in ("engraved", "embossed"):
+        config = FrameConfig(text="Oscar", text_style=style, color="#2E4057", text_color="#D4AF37")
+        reports[style] = export_frame(summary(), config, out / style)
+    return reports
+
+
+def test_name_in_its_own_color_is_a_separate_part(named) -> None:
+    for style, report in named.items():
+        assert report["status"] == "FRAME_VALID", (style, report["problems"])
+        body, text = report["parts"]
+        assert [body["part"], text["part"]] == ["frame_body", "frame_text"]
+        assert text["color"] == "#D4AF37" and "color" not in body
+        assert body["step_solids"] == 1 and body["stl_components"] == 1          # the body stays one part
+        assert text["step_valid"] and text["stl_watertight"] and text["step_solids"] == 7   # O, s, c, a, r + 2 rules
+        assert abs(text["stl_vs_step_volume_pct"]) < 0.5
+        assert text["print_size_mm"][2] == pytest.approx(0.6, abs=1e-3)
+        assert text["print_min_mm"][2] == pytest.approx(0.0, abs=1e-3)          # on the bed with the body
+        rows = [r for r in report["collisions"]["rows"] if r["what"].startswith("name part")]
+        assert len(rows) == 1 + 7 and all(r["volume_mm3"] <= 1e-3 for r in rows)  # touches the body only
+        colors = {p["name"]: p["color"] for p in report["viewer"]["parts"]}
+        assert colors["frame_body"] == "#2E4057" and colors["frame_text"] == "#D4AF37"
+        assert any("its own part in #D4AF37" in n for n in report["notes"])
+
+
+def test_engraved_name_inlay_fills_the_engraving_flush(named) -> None:
+    engraved, embossed = named["engraved"], named["embossed"]
+    w, h, d = engraved["frame_mm"]
+    # Engraved: the body is the full depth and the inlay exactly replaces the material the engraving removed.
+    assert engraved["parts"][0]["print_size_mm"] == [w, h, d]
+    removed = embossed["parts"][0]["step_volume_mm3"] - engraved["parts"][0]["step_volume_mm3"]
+    assert removed == pytest.approx(engraved["parts"][1]["step_volume_mm3"], rel=1e-4)
+    # Embossed: the body has no letters and sits on the raised letters (front face down).
+    assert embossed["parts"][0]["print_size_mm"] == [w, h, d]
+    assert embossed["parts"][0]["print_min_mm"][2] == pytest.approx(0.6, abs=1e-3)
+
+
+def test_name_in_the_frame_color_stays_part_of_the_body() -> None:
+    assert not FrameConfig(text="Oscar", color="#2E4057", text_color="#2e4057").separate_text
+    assert not FrameConfig(text="Oscar", text_color="").separate_text
+    assert not FrameConfig(text="", text_color="#D4AF37").separate_text
+    with pytest.raises(FrameError, match="text_color"):
+        FrameConfig(text="Oscar", text_color="gold")
+
+
 def test_transform_is_rigid_and_reversible() -> None:
     import numpy as np
 

@@ -136,6 +136,54 @@ def test_a_frame_that_does_not_fit_the_bed_is_reported_and_left_out(tmp_path_fac
     assert (out / "frame" / "stl" / "frame_body.stl").is_file() and (out / "frame" / "step" / "frame_body.step").is_file()
 
 
+NAMED = {**FRAME, "text_color": "#d4af37"}
+
+
+@pytest.fixture(scope="module")
+def named_kit(tmp_path_factory, fake_profiles) -> Path:
+    """The 180 mm framed kit with the name in its own color."""
+
+    out = tmp_path_factory.mktemp("named") / "kit"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(bambu3mf, "find_profiles", lambda: fake_profiles)
+        mp.setattr(bambu3mf, "find_bambu_studio", lambda: None)
+        build_print_kit(_plan(tmp_path_factory, 180.0), out, bambu_printer=P1S, frame=NAMED)
+    return out
+
+
+def test_name_color_is_a_second_volume_of_the_frame_plate(named_kit) -> None:
+    kit = json.loads((named_kit / "print_kit.json").read_text(encoding="utf-8"))
+    assert kit["frame"]["status"] == "FRAME_VALID"
+    assert [f["part"] for f in kit["frame"]["files"]] == ["frame_body", "frame_text", "frame_top_cap"]
+    report = kit["bambu_3mf"]
+    assert report["status"] == "WRITTEN" and report["self_check"]["pass"], report.get("self_check")
+    rows = kit["assembly_back_to_front"]
+    project = read_project(named_kit / report["file"])
+    assert len(project["plates"]) == len(rows) + 2                       # no extra plate for the name
+    body = project["objects"][project["plates"][-2]["objects"][0]]
+    assert body["name"] == "frame_body" and [v["name"] for v in body["volumes"]] == ["frame_body", "frame_text"]
+    colors = project["project"]["filament_colour"]
+    assert [colors[v["extruder"] - 1] for v in body["volumes"]] == [FRAME["color"].upper(), "#D4AF37"]
+    cap = project["objects"][project["plates"][-1]["objects"][0]]
+    assert len(cap["volumes"]) == 1 and colors[cap["extruder"] - 1] == FRAME["color"].upper()
+    plate = report["plates"][-2]
+    assert [v["object"] for v in plate["volumes"]] == ["frame_text"] and plate["size_mm"][2] == pytest.approx(
+        kit["frame"]["frame_mm"][2], abs=1e-3)                            # the inlay is flush: no extra height
+    assert any("own filament" in n for n in report["notes"])
+    assert project["project"]["enable_prime_tower"] == "0"              # the frame leaves no room for the tower
+
+
+@needs_studio
+def test_bambu_studio_slices_the_frame_with_a_colored_name(named_kit, tmp_path) -> None:
+    report = write_bambu_project(named_kit, P1S, tmp_path / "named.3mf")
+    check = report["bambu_studio_check"]
+    assert report["status"] == "WRITTEN" and check["status"] == "PASS", check.get("problems")
+    plate = check["plates"][-2]
+    assert plate["bambu_plate_objects"] == ["frame_body"]
+    assert sorted(plate["bambu_colors"]) == sorted([FRAME["color"].upper(), "#D4AF37"])
+    assert plate["size_matches"] and plate["position_matches"]
+
+
 @needs_studio
 def test_bambu_studio_loads_and_slices_the_frame_plates(framed_kit, tmp_path) -> None:
     report = write_bambu_project(framed_kit, P1S, tmp_path / "framed.3mf")

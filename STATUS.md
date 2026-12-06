@@ -1573,3 +1573,17 @@ follow the light-blue body). Not user approved; no CAD exported.
   launcher and node --check app.js: OK.  The second batch (test_artwork_fit, test_artwork_responsive,
   test_simplify_tips, test_l4_launcher, test_app_lifecycle) was stopped by the system for low memory before
   reporting and was not repeated.  Not committed; exe not rebuilt.
+- 2026-12-06 - CIEDE2000 color matching and reported flat shades (D-V3-072).  fullres_flatten: lab8_to_cielab,
+  ciede2000, nearest_palette_index (cached per distinct color), used by snap_to_palette and intake._nearest_palette;
+  intake: flat-piece rule in detect_details (EDGE_GRADIENT 40, flat_residual_delta 20, both existing), reported only
+  (default and same-color adjust leave the target unchanged), group_details (merge_delta 14) for presentation;
+  app.js: one row per detail group with one choice for all pieces, pieces collapsed below with their own choices.
+  Planner, palette extraction, cleanup filters, thresholds, geometry and export unchanged.  Verified read-only on
+  the user's project Chuma (not modified; file times compared): target identical to the experimental CIEDE2000 run,
+  cached vs per-pixel 0 of 1,048,576 differ, 17 details in 5 groups, peak memory 399 MB (was 490 MB), intake
+  21-35 s vs 25-41 s for the unchanged code (same noisy machine); browser check on a temporary copy of its image:
+  group choice, one override, re-run (one shared new color), no console errors.  Tests: new
+  tests/test_color_matching.py 17 PASS (unit; its browser test not yet run).  Targeted run of test_refinement_and_
+  details, test_speckle_cleanup, test_l1_propose, test_upscale_retry, test_physical_resize, test_artwork_fit,
+  test_artwork_resize, test_issue_inspector, test_plan_checkpoint: stopped by the system for low memory at ~91 %
+  with 74 PASS, 0 FAIL; the remaining tests did not run.  Not committed; exe not rebuilt.

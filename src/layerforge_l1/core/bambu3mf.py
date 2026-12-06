@@ -10,12 +10,14 @@ validated, reopened ``cad/stl`` meshes) and writes one Bambu Studio project:
   spot of the selected printer's printable area that avoids its keep-out zones;
 * one filament slot per sheet color (repeated colors share a slot) carrying that
   color.  No AMS is assumed: only the single-extruder filament map is written,
-  never an AMS slot mapping, and every plate uses exactly one filament;
+  never an AMS slot mapping, and every sheet plate uses exactly one filament;
 * Bambu's "assembly" placement of every sheet at its stack height;
 * the optional display frame (D-V3-059) when the kit has one: the frame body and the
   optional top cap, each on its own plate after the sheets, exactly as exported in
   ``frame/stl`` (already in their support-free print orientation, translated only), in
-  the frame color.  A frame part that does not fit the printer is reported and the frame
+  the frame color.  A name in its own color (``frame_text``) is a second volume of the
+  frame body's object with its own filament slot (that plate changes filament; the prime
+  tower is off).  A frame part that does not fit the printer is reported and the frame
   is left out (the sheets' project is still written; the frame STL/STEP stay in the kit).
 
 Package layout (OBSERVED_IN_FILE in projects saved by Bambu Studio 02.05-02.08):
@@ -309,17 +311,30 @@ def _process_for(printer: BambuPrinter, layer_height_mm: float) -> tuple[str, bo
 
 
 FRAME_PLATE_NAMES = {"frame_body": "frame", "frame_top_cap": "frame top cap"}
+# Frame parts printed inside another part's object (same placement, own filament): part -> host part.
+FRAME_VOLUME_OF = {"frame_text": "frame_body"}
 
 
 def frame_parts(kit: dict[str, Any]) -> list[dict[str, Any]]:
-    """The kit's display frame parts as 3MF rows (file relative to the kit, frame color); [] without a frame."""
+    """The kit's display frame plates as 3MF rows (file relative to the kit, frame color); [] without a
+    frame.  A part printed with another (the name in its own color) is a ``volumes`` entry of its host."""
 
     frame = kit.get("frame")
     if not frame:
         return []
-    color = str(frame.get("config", {}).get("color") or "#FFFFFF").upper()
-    return [{"object": row["part"], "file_stl": f"frame/{row['file_stl']}", "color_hex": color}
-            for row in frame["files"]]
+    config = frame.get("config", {})
+    color = str(config.get("color") or "#FFFFFF").upper()
+
+    def row_of(row: dict[str, Any]) -> dict[str, Any]:
+        own = row.get("color") or (config.get("text_color") if row["part"] == "frame_text" else None) or color
+        return {"object": row["part"], "file_stl": f"frame/{row['file_stl']}", "color_hex": str(own).upper()}
+
+    rows = [row_of(r) for r in frame["files"] if r["part"] not in FRAME_VOLUME_OF]
+    for r in frame["files"]:
+        host = next((x for x in rows if x["object"] == FRAME_VOLUME_OF.get(r["part"])), None)
+        if host is not None:
+            host.setdefault("volumes", []).append(row_of(r))
+    return rows
 
 
 def _plan_frame(kit: dict[str, Any], kit_dir: Path, printer: BambuPrinter) -> dict[str, Any] | None:
@@ -337,7 +352,13 @@ def _plan_frame(kit: dict[str, Any], kit_dir: Path, printer: BambuPrinter) -> di
         return report
     for part in parts:
         mesh = trimesh.load_mesh(Path(kit_dir) / part["file_stl"], file_type="stl", process=True)
-        lo, hi = mesh.bounds
+        volumes = []
+        for extra in part.get("volumes", []):
+            vmesh = trimesh.load_mesh(Path(kit_dir) / extra["file_stl"], file_type="stl", process=True)
+            volumes.append({**extra, "triangles": int(len(vmesh.faces)), "_mesh": vmesh})
+        part = {**part, "volumes": volumes}
+        bounds = np.array([mesh.bounds] + [v["_mesh"].bounds for v in volumes])
+        lo, hi = bounds[:, 0].min(axis=0), bounds[:, 1].max(axis=0)  # the printed object: all its volumes
         size = (float(hi[0] - lo[0]), float(hi[1] - lo[1]), float(hi[2] - lo[2]))
         spot = place_on_bed(size[:2], printer)
         label = FRAME_PLATE_NAMES.get(part["object"], part["object"])
@@ -367,8 +388,9 @@ def plan_project(kit: dict[str, Any], kit_dir: Path, printer: BambuPrinter) -> d
     frame = _plan_frame(kit, kit_dir, printer)
     colors: list[str] = []
     for row in rows + (frame["parts"] if frame and frame["included"] else []):
-        if row["color_hex"].upper() not in colors:
-            colors.append(row["color_hex"].upper())
+        for color in [row["color_hex"]] + [v["color_hex"] for v in row.get("volumes", [])]:
+            if color.upper() not in colors:
+                colors.append(color.upper())
     plates, problems, turn = [], [], []
     for index, row in enumerate(rows):
         mesh = trimesh.load_mesh(Path(kit_dir) / row["file_stl"], file_type="stl", process=True)
@@ -420,6 +442,9 @@ def plan_project(kit: dict[str, Any], kit_dir: Path, printer: BambuPrinter) -> d
             "assembly_z0_mm": 0.0,
             "kind": "frame",
             "_mesh": part["_mesh"],
+            **({"volumes": [{**{k: v[k] for k in ("object", "file_stl", "color_hex", "triangles", "_mesh")},
+                             "filament_slot": colors.index(v["color_hex"]) + 1} for v in part["volumes"]]}
+               if part["volumes"] else {}),
         })
     out = {"colors": colors, "plates": plates, "problems": problems, **({"turn": turn} if turn else {})}
     if frame is not None:
@@ -437,19 +462,40 @@ def _num(value: float) -> str:
     return f"{float(value):.9g}"
 
 
-def _object_model(object_id: int, seed: str, mesh: Any) -> str:
-    vertices = "\n".join(f'     <vertex x="{_num(x)}" y="{_num(y)}" z="{_num(z)}"/>' for x, y, z in mesh.vertices)
-    triangles = "\n".join(f'     <triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in mesh.faces)
+def _plate_ids(plan: dict[str, Any]) -> list[tuple[int, list[int]]]:
+    """(object id, mesh ids of its volumes) per plate; ids are unique across the package."""
+
+    out, next_id = [], 1
+    for plate in plan["plates"]:
+        meshes = list(range(next_id, next_id + 1 + len(plate.get("volumes", []))))
+        out.append((meshes[-1] + 1, meshes))
+        next_id = meshes[-1] + 2
+    return out
+
+
+def _plate_volumes(plate: dict[str, Any]) -> list[dict[str, Any]]:
+    """The plate's object as volumes: its main part, then the parts printed with it (own filament)."""
+
+    main = {k: plate[k] for k in ("object", "file_stl", "color_hex", "filament_slot", "triangles", "_mesh")}
+    return [main] + list(plate.get("volumes", []))
+
+
+def _object_model(mesh_ids: list[int], seed: str, meshes: list[Any]) -> str:
+    bodies = []
+    for index, (mesh_id, mesh) in enumerate(zip(mesh_ids, meshes)):
+        vertices = "\n".join(f'     <vertex x="{_num(x)}" y="{_num(y)}" z="{_num(z)}"/>' for x, y, z in mesh.vertices)
+        triangles = "\n".join(f'     <triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in mesh.faces)
+        uuid_seed = seed + (":mesh" if index == 0 else f":mesh{index}")
+        bodies.append(f'  <object id="{mesh_id}" p:UUID="{_uuid(uuid_seed)}" type="model">\n'
+                      '   <mesh>\n    <vertices>\n' + vertices + '\n    </vertices>\n    <triangles>\n' + triangles +
+                      '\n    </triangles>\n   </mesh>\n  </object>\n')
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
         'xmlns:BambuStudio="http://schemas.bambulab.com/package/2021" '
         'xmlns:p="http://schemas.microsoft.com/3dmanufacturing/production/2015/06" requiredextensions="p">\n'
         ' <metadata name="BambuStudio:3mfVersion">1</metadata>\n'
-        ' <resources>\n'
-        f'  <object id="{object_id}" p:UUID="{_uuid(seed + ":mesh")}" type="model">\n'
-        '   <mesh>\n    <vertices>\n' + vertices + '\n    </vertices>\n    <triangles>\n' + triangles +
-        '\n    </triangles>\n   </mesh>\n  </object>\n </resources>\n <build/>\n</model>\n'
+        ' <resources>\n' + "".join(bodies) + ' </resources>\n <build/>\n</model>\n'
     )
 
 
@@ -462,13 +508,15 @@ def _main_model(kit: dict[str, Any], plan: dict[str, Any], placements: list[tupl
     today = date.today().isoformat()
     title = quoteattr(kit["name"])[1:-1]
     objects, items = [], []
-    for index, plate in enumerate(plan["plates"]):
-        mesh_id, object_id = 2 * index + 1, 2 * index + 2
+    for index, (plate, (object_id, mesh_ids)) in enumerate(zip(plan["plates"], _plate_ids(plan))):
         seed = f"{kit['name']}:{plate['object']}"
+        components = "".join(
+            f'    <component p:path="/3D/Objects/object_{index + 1}.model" objectid="{mesh_id}" '
+            f'p:UUID="{_uuid(seed + (":component" if k == 0 else f":component{k}"))}" transform="{_transform(0, 0, 0)}"/>\n'
+            for k, mesh_id in enumerate(mesh_ids))
         objects.append(
             f'  <object id="{object_id}" p:UUID="{_uuid(seed + ":object")}" type="model">\n   <components>\n'
-            f'    <component p:path="/3D/Objects/object_{index + 1}.model" objectid="{mesh_id}" '
-            f'p:UUID="{_uuid(seed + ":component")}" transform="{_transform(0, 0, 0)}"/>\n   </components>\n  </object>')
+            + components + '   </components>\n  </object>')
         items.append(f'  <item objectid="{object_id}" p:UUID="{_uuid(seed + ":item")}" '
                      f'transform="{_transform(*placements[index])}" printable="1"/>')
     return (
@@ -491,22 +539,27 @@ def _main_model(kit: dict[str, Any], plan: dict[str, Any], placements: list[tupl
 
 def _model_settings(plan: dict[str, Any], assembly_xy: tuple[float, float]) -> str:
     lines = ['<?xml version="1.0" encoding="UTF-8"?>', "<config>"]
-    for index, plate in enumerate(plan["plates"]):
-        mesh_id, object_id = 2 * index + 1, 2 * index + 2
-        faces = plate["triangles"]
+    ids = _plate_ids(plan)
+    for plate, (object_id, mesh_ids) in zip(plan["plates"], ids):
+        volumes = _plate_volumes(plate)
         name = quoteattr(plate["object"])
         lines += [
             f'  <object id="{object_id}">',
             f'    <metadata key="name" value={name}/>',
             f'    <metadata key="extruder" value="{plate["filament_slot"]}"/>',
-            f'    <metadata face_count="{faces}"/>',
-            f'    <part id="{mesh_id}" subtype="normal_part">',
-            f'      <metadata key="name" value={name}/>',
-            '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>',
-            f'      <metadata key="extruder" value="{plate["filament_slot"]}"/>',
-            f'      <mesh_stat face_count="{faces}" edges_fixed="0" degenerate_facets="0" facets_removed="0" '
-            'facets_reversed="0" backwards_edges="0"/>',
-            "    </part>",
+            f'    <metadata face_count="{sum(v["triangles"] for v in volumes)}"/>',
+        ]
+        for mesh_id, volume in zip(mesh_ids, volumes):
+            lines += [
+                f'    <part id="{mesh_id}" subtype="normal_part">',
+                f'      <metadata key="name" value={quoteattr(volume["object"])}/>',
+                '      <metadata key="matrix" value="1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1"/>',
+                f'      <metadata key="extruder" value="{volume["filament_slot"]}"/>',
+                f'      <mesh_stat face_count="{volume["triangles"]}" edges_fixed="0" degenerate_facets="0" '
+                'facets_removed="0" facets_reversed="0" backwards_edges="0"/>',
+                "    </part>",
+            ]
+        lines += [
             "  </object>",
         ]
     for index, plate in enumerate(plan["plates"]):
@@ -516,7 +569,7 @@ def _model_settings(plan: dict[str, Any], assembly_xy: tuple[float, float]) -> s
             f'    <metadata key="plater_name" value={quoteattr(plate["plate_name"])}/>',
             '    <metadata key="locked" value="false"/>',
             "    <model_instance>",
-            f'      <metadata key="object_id" value="{2 * index + 2}"/>',
+            f'      <metadata key="object_id" value="{ids[index][0]}"/>',
             '      <metadata key="instance_id" value="0"/>',
             f'      <metadata key="identify_id" value="{1000 + index}"/>',
             "    </model_instance>",
@@ -531,14 +584,14 @@ def _model_settings(plan: dict[str, Any], assembly_xy: tuple[float, float]) -> s
         px = x
         if plate.get("kind") == "frame":
             px, beside = beside, beside + plate["size_mm"][0] + 20.0
-        lines.append(f'   <assemble_item object_id="{2 * index + 2}" instance_id="0" '
+        lines.append(f'   <assemble_item object_id="{ids[index][0]}" instance_id="0" '
                      f'transform="{_transform(px - lo[0], y - lo[1], plate["assembly_z0_mm"] - lo[2])}" offset="0 0 0" />')
     lines += ["  </assemble>", "</config>", ""]
     return "\n".join(lines)
 
 
 def project_settings(profiles: BambuProfiles, printer: BambuPrinter, process: str, colors: list[str],
-                     version: str) -> dict[str, Any]:
+                     version: str, prime_tower: bool = True) -> dict[str, Any]:
     """Project settings = the unmodified system presets (printer, process, one "Generic PLA" per
     color slot) flattened the way Bambu Studio stores them, plus the slot colors."""
 
@@ -572,6 +625,10 @@ def project_settings(profiles: BambuProfiles, printer: BambuPrinter, process: st
         "inherits_group": [""] * (count + 2),
         "different_settings_to_system": [""] * (count + 2),
     })
+    if not prime_tower:
+        # Only the frame plate with a name in its own color changes filament; the frame leaves no room
+        # on the bed for the prime tower, so the change purges through the nozzle flush only.
+        config["enable_prime_tower"] = "0"
     return config
 
 
@@ -609,7 +666,7 @@ def write_bambu_project(kit_dir: Path, printer_preset: str = DEFAULT_PRINTER, ou
     profiles = profiles or find_profiles()
     exe = None if studio is False else (studio if isinstance(studio, Path) else find_bambu_studio())
     report: dict[str, Any] = {"printer": printer.preset, "ams": "not assumed: no AMS slot mapping is written; "
-                              "every plate uses one filament, so no filament change is needed"}
+                              "every layer plate uses one filament, so no filament change is needed"}
     if kit["status"]["cad"] != "CAD_VALID":
         report.update(status="NOT_WRITTEN", problems=["kit CAD is not CAD_VALID"])
         return report
@@ -628,18 +685,23 @@ def write_bambu_project(kit_dir: Path, printer_preset: str = DEFAULT_PRINTER, ou
     process, matched = _process_for(printer, process_values["layer_height_mm"])
     report["process_preset"] = process
     report["filaments"] = [{"slot": i + 1, "color_hex": c, "preset": printer.filament_preset,
-                            "sheets": [p["object"] for p in plan["plates"] if p["color_hex"] == c]}
+                            "sheets": [v["object"] for p in plan["plates"] for v in _plate_volumes(p)
+                                       if v["color_hex"] == c]}
                            for i, c in enumerate(plan["colors"])]
     report["notes"] = ["filament presets are Generic PLA; pick your filament in Bambu Studio (the color stays)"]
     if not matched:
         report["notes"].append(f"no {printer.model} system process with {process_values['layer_height_mm']} mm "
                                f"layers; {process} selected, set the layer height in Bambu Studio")
-    report["plates"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in plan["plates"]]
+    report["plates"] = _public_plates(plan)
     if "frame" in plan:
         report["frame"] = plan["frame"]
         if plan["frame"]["included"]:
             report["notes"].append("display frame parts on their own plates after the sheets, exactly as exported "
                                    "(support-free print orientation, translated only)")
+            if any(p.get("volumes") for p in plan["plates"]):
+                report["notes"].append("the frame plate prints the name in its own filament: it needs an AMS or "
+                                       "a manual filament change; the prime tower is off (the frame leaves no "
+                                       "room for it), so each change purges through the nozzle flush only")
     if plan["problems"]:
         report.update(status="NOT_WRITTEN", problems=plan["problems"])
         return report
@@ -682,18 +744,19 @@ def write_bambu_project(kit_dir: Path, printer_preset: str = DEFAULT_PRINTER, ou
                       'Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/>\n' for i in range(count))
             + '</Relationships>\n'),
     }
-    for index, plate in enumerate(plan["plates"]):
+    for index, (plate, (_, mesh_ids)) in enumerate(zip(plan["plates"], _plate_ids(plan))):
         members[f"3D/Objects/object_{index + 1}.model"] = _object_model(
-            2 * index + 1, f"{kit['name']}:{plate['object']}", plate["_mesh"])
+            mesh_ids, f"{kit['name']}:{plate['object']}", [v["_mesh"] for v in _plate_volumes(plate)])
     members["Metadata/model_settings.config"] = _model_settings(plan, (first[0], first[1]))
     members["Metadata/project_settings.config"] = json.dumps(
-        project_settings(profiles, printer, process, plan["colors"], version), indent=4) + "\n"
+        project_settings(profiles, printer, process, plan["colors"], version,
+                         prime_tower=not any(p.get("volumes") for p in plan["plates"])), indent=4) + "\n"
 
     printer_slug = printer.model.replace("Bambu Lab ", "").replace(" ", "_")
     stem = safe_file_stem(project_name) or safe_file_stem(kit["name"]) or "layerforge"
     output = Path(output) if output else kit_dir / "bambu" / f"{stem}_{printer_slug}.3mf"
     _write_package(output, members)
-    report["plates"] = [{k: v for k, v in p.items() if not k.startswith("_")} for p in plan["plates"]]
+    report["plates"] = _public_plates(plan)
     report.update(status="WRITTEN", file=output.relative_to(kit_dir).as_posix() if output.is_relative_to(kit_dir)
                   else output.as_posix(), application_marker=BAMBU_APPLICATION_PREFIX + version,
                   self_check=check_project(output, kit_dir, printer, expected=_expected(plan)))
@@ -703,8 +766,21 @@ def write_bambu_project(kit_dir: Path, printer_preset: str = DEFAULT_PRINTER, ou
     return report
 
 
+def _public_plates(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    out = []
+    for plate in plan["plates"]:
+        row = {k: v for k, v in plate.items() if not k.startswith("_")}
+        if "volumes" in row:
+            row["volumes"] = [{k: v for k, v in vol.items() if not k.startswith("_")} for vol in row["volumes"]]
+        out.append(row)
+    return out
+
+
 def _expected(plan: dict[str, Any]) -> list[dict[str, Any]]:
-    return [{"object": p["object"], "file_stl": p["file_stl"], "color_hex": p["color_hex"]} for p in plan["plates"]]
+    keys = ("object", "file_stl", "color_hex")
+    return [{**{k: p[k] for k in keys},
+             **({"volumes": [{k: v[k] for k in keys} for v in p["volumes"]]} if p.get("volumes") else {})}
+            for p in plan["plates"]]
 
 
 def _validation(report: dict[str, Any]) -> dict[str, Any]:
@@ -732,12 +808,12 @@ def read_project(path: Path) -> dict[str, Any]:
         main = ET.fromstring(archive.read("3D/3dmodel.model"))
         settings = ET.fromstring(archive.read("Metadata/model_settings.config"))
         project = json.loads(archive.read("Metadata/project_settings.config"))
-        components: dict[int, tuple[str, int]] = {}
+        components: dict[int, list[tuple[str, int]]] = {}
         for obj in main.findall("m:resources/m:object", ns):
-            comp = obj.find("m:components/m:component", ns)
-            components[int(obj.get("id"))] = (comp.get(p_path).lstrip("/"), int(comp.get("objectid")))
+            components[int(obj.get("id"))] = [(c.get(p_path).lstrip("/"), int(c.get("objectid")))
+                                              for c in obj.findall("m:components/m:component", ns)]
         meshes: dict[tuple[str, int], tuple[np.ndarray, np.ndarray]] = {}
-        for part in {p for p, _ in components.values()}:
+        for part in {p for comps in components.values() for p, _ in comps}:
             model = ET.fromstring(archive.read(part))
             for obj in model.findall("m:resources/m:object", ns):
                 vertices = np.array([[float(v.get(a)) for a in "xyz"] for v in obj.iter(f"{{{ns['m']}}}vertex")])
@@ -747,11 +823,21 @@ def read_project(path: Path) -> dict[str, Any]:
     for item in main.findall("m:build/m:item", ns):
         oid = int(item.get("objectid"))
         values = [float(v) for v in item.get("transform").split()]
-        vertices, faces = meshes[components[oid]]
-        objects[oid] = {"translation": values[9:12], "rotation": values[:9], "vertices": vertices, "faces": faces}
+        volumes = [{"mesh_id": mid, "vertices": meshes[(part, mid)][0], "faces": meshes[(part, mid)][1]}
+                   for part, mid in components[oid]]
+        objects[oid] = {"translation": values[9:12], "rotation": values[:9], "vertices": volumes[0]["vertices"],
+                        "faces": volumes[0]["faces"], "volumes": volumes}
     for obj in settings.findall("object"):
         meta = {m.get("key"): m.get("value") for m in obj.findall("metadata") if m.get("key")}
-        objects[int(obj.get("id"))].update(name=meta["name"], extruder=int(meta["extruder"]))
+        entry = objects[int(obj.get("id"))]
+        entry.update(name=meta["name"], extruder=int(meta["extruder"]))
+        parts = {}
+        for part in obj.findall("part"):
+            pmeta = {m.get("key"): m.get("value") for m in part.findall("metadata") if m.get("key")}
+            parts[int(part.get("id"))] = pmeta
+        for volume in entry["volumes"]:
+            pmeta = parts.get(volume["mesh_id"], {})
+            volume.update(name=pmeta.get("name"), extruder=int(pmeta["extruder"]) if pmeta.get("extruder") else None)
     plates = []
     for plate in settings.findall("plate"):
         meta = {m.get("key"): m.get("value") for m in plate.findall("metadata")}
@@ -791,8 +877,11 @@ def check_project(path: Path, kit_dir: Path, printer: BambuPrinter,
         stl = trimesh.load_mesh(Path(kit_dir) / row["file_stl"], file_type="stl", process=True)
         mesh = trimesh.Trimesh(obj["vertices"], obj["faces"], process=False)
         identity = obj["rotation"] == [1, 0, 0, 0, 1, 0, 0, 0, 1]
-        world_lo = mesh.bounds[0] + obj["translation"]
-        world_hi = mesh.bounds[1] + obj["translation"]
+        extras = row.get("volumes", [])
+        volume_meshes = [trimesh.Trimesh(v["vertices"], v["faces"], process=False) for v in obj["volumes"]]
+        bounds = np.array([m.bounds for m in volume_meshes])  # the printed object: all its volumes
+        world_lo = bounds[:, 0].min(axis=0) + obj["translation"]
+        world_hi = bounds[:, 1].max(axis=0) + obj["translation"]
         ox, oy = plate_origin(index, len(project["plates"]), printer)
         bed_lo, bed_hi = world_lo[:2] - (ox, oy), world_hi[:2] - (ox, oy)
         footprint = box(*bed_lo, *bed_hi)
@@ -811,6 +900,26 @@ def check_project(path: Path, kit_dir: Path, printer: BambuPrinter,
             "filament_slot": slot,
             "filament_color": colors[slot - 1] if slot and slot <= len(colors) else None,
         }
+        volume_problems = []
+        if len(obj["volumes"]) != 1 + len(extras):
+            volume_problems.append(f"{len(obj['volumes'])} volumes for {1 + len(extras)} parts")
+        else:
+            row_check["volumes"] = []
+            for extra, vol, vmesh in zip(extras, obj["volumes"][1:], volume_meshes[1:]):
+                vstl = trimesh.load_mesh(Path(kit_dir) / extra["file_stl"], file_type="stl", process=True)
+                same = (len(vmesh.faces) == len(vstl.faces) and np.allclose(vmesh.bounds, vstl.bounds, atol=1e-6)
+                        and abs(vmesh.volume - vstl.volume) <= 1e-6 * max(1.0, abs(vstl.volume)))
+                vslot = vol.get("extruder")
+                vcolor = colors[vslot - 1] if vslot and vslot <= len(colors) else None
+                row_check["volumes"].append({"object": vol.get("name"), "same_triangles_as_stl": bool(same),
+                                             "filament_slot": vslot, "filament_color": vcolor})
+                if vol.get("name") != extra["object"]:
+                    volume_problems.append(f"{extra['object']}: name")
+                if not same:
+                    volume_problems.append(f"{extra['object']}: geometry")
+                if vcolor != extra["color_hex"].upper():
+                    volume_problems.append(f"{extra['object']}: filament color")
+        problems += [f"plate {plate['id']} ({name}): {x}" for x in volume_problems]
         for key, ok in (("object name", obj.get("name") == name), ("geometry", same_mesh), ("rotation", identity),
                         ("on bed", abs(world_lo[2]) < 1e-6), ("printable area", row_check["inside_printable_area"]),
                         ("keep-out", row_check["clear_of_keep_out"]),
@@ -880,6 +989,11 @@ def slice_check(path: Path, exe: Path, plates: list[dict[str, Any]], printer: Ba
                "filaments": [f["id"] for f in filaments], "filament_changes": got.get("filament_change_times"),
                "filament_g": round(sum(f.get("total_used_g", 0) for f in filaments), 2),
                "warning": got.get("warning_message", "")}
+        # A plate with extra volumes (the frame name in its own color) prints them with the main part.
+        volumes = [plan] + list(plan.get("volumes") or [])
+        want_triangles = sum(v["triangles"] for v in volumes)
+        want_slots = sorted({v["filament_slot"] for v in volumes})
+        want_colors = sorted({v["color_hex"] for v in volumes})
         expected_xy = [plan["plate_origin_mm"][0] + plan["bed_position_mm"][0],
                        plan["plate_origin_mm"][1] + plan["bed_position_mm"][1]]
         if len(objects) == 1:
@@ -889,24 +1003,24 @@ def slice_check(path: Path, exe: Path, plates: list[dict[str, Any]], printer: Ba
             place_ok = np.allclose([b["x"], b["y"], b["z"]], [*expected_xy, 0.0], atol=POSITION_TOLERANCE_MM)
             row.update(size_matches=bool(size_ok), position_matches=bool(place_ok),
                        triangles=objects[0].get("triangle_count"))
-            if row["triangles"] != plan["triangles"]:
+            if row["triangles"] != want_triangles:
                 problems.append(f"plate {plan['plate']}: Bambu Studio has {row['triangles']} triangles, "
-                                f"the STL {plan['triangles']}")
+                                f"the STL {want_triangles}")
             if not size_ok:
                 problems.append(f"plate {plan['plate']}: size {row['bbox_mm']} != {plan['size_mm']}")
             if not place_ok:
                 problems.append(f"plate {plan['plate']}: position {b['x']:.3f}, {b['y']:.3f} != {expected_xy}")
         if row["objects"] != [plan["object"]]:
             problems.append(f"plate {plan['plate']}: objects {row['objects']} != [{plan['object']}]")
-        if row["filaments"] != [plan["filament_slot"]]:
-            problems.append(f"plate {plan['plate']}: filaments {row['filaments']} != [{plan['filament_slot']}]")
-        if row["filament_changes"]:
+        if sorted(row["filaments"]) != want_slots:
+            problems.append(f"plate {plan['plate']}: filaments {row['filaments']} != {want_slots}")
+        if row["filament_changes"] and len(want_slots) == 1:
             problems.append(f"plate {plan['plate']}: {row['filament_changes']} filament changes")
         # The sheet color as Bambu Studio itself records it for the plate after loading and slicing.
         saved = (resaved or {}).get(plan["plate"], {})
         row["bambu_colors"], row["bambu_plate_objects"] = saved.get("colors"), saved.get("objects")
-        if row["bambu_colors"] != [plan["color_hex"]]:
-            problems.append(f"plate {plan['plate']}: Bambu Studio color {row['bambu_colors']} != [{plan['color_hex']}]")
+        if sorted(row["bambu_colors"] or []) != want_colors:
+            problems.append(f"plate {plan['plate']}: Bambu Studio color {row['bambu_colors']} != {want_colors}")
         if row["bambu_plate_objects"] != [plan["object"]]:
             problems.append(f"plate {plan['plate']}: Bambu Studio plate objects {row['bambu_plate_objects']}")
         rows.append(row)

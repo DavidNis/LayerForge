@@ -470,3 +470,13 @@ No complete UI/server, arbitrary photographic depth estimation, frame design, gl
 - [ ] Remaining focused tests and tests/test_windows_build.py (need free memory); packaged stop-with-planning test.
 - [x] "Review this candidate" stoppable (D-V3-056); tests and Chrome drive.
 - [ ] Commit (after review).
+
+## CIEDE2000 color matching; flat shades missing from the palette (2026-12-06, D-V3-072)
+
+- [x] Cached CIEDE2000 nearest palette color in snap_to_palette and intake._nearest_palette (8-bit thresholds kept).
+- [x] Flat-piece rule in the existing color_not_in_palette review; reported only, default unchanged.
+- [x] Presentation groups (merge_delta) with one choice per group and per-piece choices; Chuma checked read-only.
+- [x] tests/test_color_matching.py: 17 unit tests PASS.
+- [ ] Browser test test_browser_group_choice_applies_to_every_piece_and_pieces_stay_independent (not run yet).
+- [ ] Finish the targeted run (stopped for low memory at ~91 %, 74 PASS, 0 FAIL).
+- [ ] User review of the 8 shading fragments reported on Chuma (useful or noise); commit after review.

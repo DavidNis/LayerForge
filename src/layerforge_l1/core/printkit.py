@@ -681,7 +681,8 @@ def build_print_kit(source: Path, output: Path, process: PrintProcess | None = N
             "status": frame_report["status"], "problems": frame_report["problems"], "physical": "NOT_VERIFIED",
             "report": "frame/frame_report.json", "frame_mm": frame_report["frame_mm"],
             "cavity_depth_mm": frame_report["cavity_mm"]["depth"], "config": frame_report["config"],
-            "files": [{k: row[k] for k in ("part", "file_step", "file_stl", "print_size_mm")} for row in frame_report["parts"]],
+            "files": [{**{k: row[k] for k in ("part", "file_step", "file_stl", "print_size_mm")},
+                       **({"color": row["color"]} if row.get("color") else {})} for row in frame_report["parts"]],
             "section": f"frame/{frame_report['section']['file']}",
         }
     for row in kit["assembly_back_to_front"]:

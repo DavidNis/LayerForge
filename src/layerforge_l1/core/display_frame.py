@@ -17,7 +17,10 @@ Construction (all cuts in one boolean):
   guides, its floor the bottom stop, the front plate around the aperture the retaining lip;
 * back: an opening narrower than the cavity by ``back_lip_mm`` on the left, right and bottom, with a
   45-degree chamfered ledge, so the sheets cannot fall out of the back;
-* optional text, engraved or embossed, centred on the wider bottom bezel, with optional rules;
+* optional text, engraved or embossed, centred on the wider bottom bezel, with optional rules.  With
+  its own ``text_color`` the letters (and rules) are a separate part, ``frame_text``: for engraved text
+  an inlay that fills the engraving flush with the front face, for embossed text the raised letters.
+  It shares the body's print placement, so the 3MF prints it on the frame plate with its own filament;
 * optional removable top cap: a plug that fills the insertion opening above the sheets and a flange
   on the top face.  No screws, glue or permanent attachment.
 
@@ -95,6 +98,7 @@ class FrameConfig:
     text_rules: bool = True
     font: str = "Arial"
     color: str = "#F4F4F0"
+    text_color: str = ""      # "" = the frame color (letters are part of the body)
     min_wall_mm: float = 1.6
 
     def __post_init__(self) -> None:
@@ -104,7 +108,7 @@ class FrameConfig:
             if item.name in ("top_cap", "text_rules"):
                 if not isinstance(value, bool):
                     problems.append(f"{item.name} must be true or false")
-            elif item.name in ("text", "text_style", "font", "color"):
+            elif item.name in ("text", "text_style", "font", "color", "text_color"):
                 if not isinstance(value, str):
                     problems.append(f"{item.name} must be text")
             elif item.name in ("depth_mm", "border_mm", "bottom_border_mm") and value is None:
@@ -123,6 +127,8 @@ class FrameConfig:
                 problems.append("text must be one line of at most 40 characters")
             if not _HEX.match(self.color):
                 problems.append("color must be '#RRGGBB'")
+            if self.text_color and not _HEX.match(self.text_color):
+                problems.append("text_color must be '#RRGGBB' or empty (the frame color)")
             if self.front_bevel_mm >= self.front_thickness_mm:
                 problems.append("front_bevel_mm must be smaller than front_thickness_mm")
             if self.back_lip_mm >= self.back_thickness_mm:
@@ -146,7 +152,7 @@ class FrameConfig:
         for key, value in values.items():
             if key in ("top_cap", "text_rules"):
                 data[key] = value if isinstance(value, bool) else str(value).lower() in ("1", "true", "on", "yes")
-            elif key in ("text", "text_style", "font", "color"):
+            elif key in ("text", "text_style", "font", "color", "text_color"):
                 data[key] = "" if value is None else str(value).strip() if key != "text" else str(value)
             elif key in ("depth_mm", "border_mm", "bottom_border_mm") and value in (None, "", "auto"):
                 data[key] = None
@@ -160,6 +166,12 @@ class FrameConfig:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @property
+    def separate_text(self) -> bool:
+        """The text is its own part (``frame_text``): there is text and its color differs from the frame."""
+
+        return bool(self.text) and bool(self.text_color) and self.text_color.upper() != self.color.upper()
 
 
 # -- the stack as the frame sees it ---------------------------------------------------------------
@@ -356,6 +368,10 @@ def plan_frame(summary: dict[str, Any], config: FrameConfig, process: Any = None
              "chamfers, so no supports and no bridges are needed.",
              "The top cap prints on its flange." if c.top_cap else "No top cap: the sheets' top edges show in the "
              "insertion opening."]
+    if c.separate_text:
+        notes.append(f"The name is its own part in {c.text_color.upper()} ("
+                     + ("an inlay filling the engraving" if c.text_style == "engraved" else "the raised letters")
+                     + "): it prints with the body, so the frame plate changes filament (AMS, or a manual change).")
     if c.text and c.text_style == "embossed":
         rows.append({"id": "embossed_text_orientation", "status": "WARN", "value": "embossed", "limit": "engraved",
                      "note": "embossed text faces the bed in the print orientation: the body then needs supports "
@@ -446,7 +462,8 @@ def _fuse(shapes: list):
 
 
 def build_frame_solids(plan: dict[str, Any]) -> tuple[Any, Any | None]:
-    """(body, cap or None) as CadQuery shapes in frame coordinates."""
+    """(body, cap or None) as CadQuery shapes in frame coordinates.  With a separate text color the
+    body carries the engraving (engraved) or no letters (embossed); see ``build_text_part``."""
 
     import cadquery as cq
 
@@ -494,7 +511,7 @@ def build_frame_solids(plan: dict[str, Any]) -> tuple[Any, Any | None]:
         if engraved:
             cutters += marks
     body = body.cut(_fuse(cutters)).clean()
-    if text and c.text_style == "embossed":
+    if text and c.text_style == "embossed" and not c.separate_text:
         body = body.fuse(_fuse(marks)).clean()
     cap = None
     if c.top_cap:
@@ -505,6 +522,33 @@ def build_frame_solids(plan: dict[str, Any]) -> tuple[Any, Any | None]:
         flange = _box(fx0, width - fx0, height, height + c.cap_thickness_mm, 0.0, z_hi)
         cap = plug.fuse(flange).clean()
     return body, cap
+
+
+def build_text_part(plan: dict[str, Any]) -> Any | None:
+    """The letters and rules as their own part (frame coordinates) when the text has its own color, else
+    None: engraved = an inlay exactly filling the engraving (flush with the front face), embossed = the
+    raised letters standing on the front face.  Touches the body only along faces (no overlap)."""
+
+    import cadquery as cq
+
+    c = FrameConfig.from_dict(plan["config"])
+    text = plan.get("text")
+    if not (text and c.separate_text):
+        return None
+    depth = plan["frame_mm"][2]
+    z0 = depth - c.text_depth_mm if c.text_style == "engraved" else depth
+    ox, oy = text["offset_mm"]
+    marks = [cq.Workplane("XY").text(c.text, c.text_size_mm, c.text_depth_mm, combine=False, halign="center",
+                                     valign="center", font=c.font).val().translate(cq.Vector(ox, oy, z0))]
+    rule = text["rule_mm"]
+    if rule > 0:
+        cx, cy = text["center_mm"]
+        inner = text["width_mm"] / 2 + RULE_GAP_MM
+        for sign in (-1, 1):
+            x_a, x_b = cx + sign * inner, cx + sign * (inner + rule)
+            marks.append(_box(min(x_a, x_b), max(x_a, x_b), cy - RULE_WIDTH_MM / 2, cy + RULE_WIDTH_MM / 2,
+                              z0, z0 + c.text_depth_mm))
+    return _fuse(marks)
 
 
 def _matrices(plan: dict[str, Any]) -> dict[str, np.ndarray]:
@@ -567,8 +611,11 @@ def export_frame(summary: dict[str, Any], config: FrameConfig, output: Path, pro
     if progress:
         progress("FRAME_CAD_STARTED", frame_mm=plan["frame_mm"])
     body, cap = build_frame_solids(plan)
+    text_part = build_text_part(plan)
     matrices = _matrices(plan)
     parts = {"frame_body": (body, matrices["body"])}
+    if text_part is not None:
+        parts["frame_text"] = (text_part, matrices["body"])  # printed with the body, in its own filament
     if cap is not None:
         parts["frame_top_cap"] = (cap, matrices["cap"])
     files, reopened, problems = [], {}, []
@@ -592,13 +639,23 @@ def export_frame(summary: dict[str, Any], config: FrameConfig, output: Path, pro
         }
         row["stl_vs_step_volume_pct"] = round(100 * (row["stl_volume_mm3"] - row["step_volume_mm3"])
                                               / max(row["step_volume_mm3"], 1e-9), 4)
-        if not (row["step_valid"] and row["step_solids"] == 1):
-            problems.append(f"{name}: STEP is not one valid solid")
-        if not (row["stl_watertight"] and row["stl_components"] == 1):
-            problems.append(f"{name}: STL is not one watertight part")
+        if name == "frame_text":  # separate letters (and rules): one solid each is expected
+            row["color"] = config.text_color.upper()
+            if not (row["step_valid"] and row["step_solids"] >= 1):
+                problems.append(f"{name}: STEP is not valid")
+            if not row["stl_watertight"]:
+                problems.append(f"{name}: STL is not watertight")
+        else:
+            if not (row["step_valid"] and row["step_solids"] == 1):
+                problems.append(f"{name}: STEP is not one valid solid")
+            if not (row["stl_watertight"] and row["stl_components"] == 1):
+                problems.append(f"{name}: STL is not one watertight part")
         if abs(row["stl_vs_step_volume_pct"]) > VOLUME_TOLERANCE_PCT:
             problems.append(f"{name}: STL volume differs from STEP by {row['stl_vs_step_volume_pct']} %")
-        if min(row["print_min_mm"]) < -1e-3 or abs(row["print_min_mm"][2]) > 1e-3:
+        # The body and its text part are one print object: their lowest point is on the bed together.
+        on_bed = abs(row["print_min_mm"][2]) <= 1e-3 or (name == "frame_body" and text_part is not None
+                                                         and config.text_style == "embossed")
+        if min(row["print_min_mm"]) < -1e-3 or not on_bed:
             problems.append(f"{name}: not placed on the bed (min {row['print_min_mm']})")
         files.append(row)
         reopened[name] = _transform(step_shape, np.linalg.inv(matrix))  # back to frame coordinates
@@ -606,10 +663,15 @@ def export_frame(summary: dict[str, Any], config: FrameConfig, output: Path, pro
             progress("FRAME_PART_EXPORTED", part=name, step_valid=row["step_valid"], watertight=row["stl_watertight"])
 
     width, height, depth = plan["frame_mm"]
-    expected = [width, height, depth + (config.text_depth_mm if config.text and config.text_style == "embossed" else 0)]
+    raised = config.text and config.text_style == "embossed" and text_part is None
+    expected = [width, height, depth + (config.text_depth_mm if raised else 0)]
     size = files[0]["print_size_mm"]
     if max(abs(a - b) for a, b in zip(size, expected)) > 1e-2:
         problems.append(f"frame body is {size} mm, expected {[_r(v) for v in expected]} mm")
+    if text_part is not None:
+        lowest = min(r["print_min_mm"][2] for r in files if r["part"] in ("frame_body", "frame_text"))
+        if abs(lowest) > 1e-3:
+            problems.append(f"frame body and text are not on the bed together (lowest z {lowest})")
 
     collisions = _collisions(plan, reopened)
     problems += [f"collision: {row['what']} ({row['volume_mm3']} mm3)" for row in collisions["rows"]
@@ -622,7 +684,7 @@ def export_frame(summary: dict[str, Any], config: FrameConfig, output: Path, pro
     problems += [f"sheet STL outside its slot: {row['name']} (by {row['outside_mm']} mm)" for row in sheet_fit
                  if row["outside_mm"] > SHEET_FIT_TOLERANCE_MM]
     frame_meshes = {name: trimesh.load_mesh(output / "stl" / f"{name}.stl", file_type="stl", process=True)
-                    .apply_transform(np.linalg.inv(matrices["body" if name == "frame_body" else "cap"]))
+                    .apply_transform(np.linalg.inv(matrices["cap" if name == "frame_top_cap" else "body"]))
                     for name in parts}
     (output / "previews").mkdir(exist_ok=True)
     section = frame_sections(plan, frame_meshes, sheet_meshes, output / "previews" / "frame_section.png")
@@ -669,6 +731,11 @@ def _collisions(plan: dict[str, Any], reopened: dict[str, Any]) -> dict[str, Any
         rows.append({"what": "top cap vs frame", "volume_mm3": round(_interference(body, cap), 6)})
         for p, envelope in zip(plan["placements"], envelopes):
             rows.append({"what": f"top cap vs {p['name']}", "volume_mm3": round(_interference(cap, envelope), 6)})
+    text = reopened.get("frame_text")
+    if text is not None:
+        rows.append({"what": "name part vs frame (they only touch)", "volume_mm3": round(_interference(body, text), 6)})
+        for p, envelope in zip(plan["placements"], envelopes):
+            rows.append({"what": f"name part vs {p['name']}", "volume_mm3": round(_interference(text, envelope), 6)})
     return {"rows": rows, "max_mm3": max(r["volume_mm3"] for r in rows), "tolerance_mm3": COLLISION_TOLERANCE_MM3,
             "pass": all(r["volume_mm3"] <= COLLISION_TOLERANCE_MM3 for r in rows)}
 
@@ -722,8 +789,9 @@ def _viewer(plan: dict[str, Any], parts: dict, matrices: dict, stl_dir: Path | N
     color = plan["config"]["color"]
     rows = []
     for name in parts:
-        inv = np.linalg.inv(matrices["body" if name == "frame_body" else "cap"])
-        rows.append({"name": name, "kind": "cap" if name == "frame_top_cap" else "frame", "color": color,
+        inv = np.linalg.inv(matrices["cap" if name == "frame_top_cap" else "body"])
+        part_color = plan["config"]["text_color"] if name == "frame_text" else color
+        rows.append({"name": name, "kind": "cap" if name == "frame_top_cap" else "frame", "color": part_color,
                      "stl": f"stl/{name}.stl", "matrix": np.round(inv, 6).flatten().tolist()})
     for p in plan["placements"]:
         path = Path(stl_dir) / f"{p['name']}.stl" if stl_dir else None
@@ -843,6 +911,8 @@ def guide_section(report: dict[str, Any], folder: str) -> list[str]:
         f"({report['stack_mm']:g} mm) + {c['layer_spacing_mm']:g} mm spacing between sheets + "
         f"{c['depth_clearance_mm']:g} mm clearance; {c['side_clearance_mm']:g} mm side clearance.",
         f"- Files: `{folder}/stl/frame_body.stl` (and `.step`)"
+        + (f", `{folder}/stl/frame_text.stl` (the name in {c['text_color'].upper()}: print it together with the body, "
+           "same placement, its own filament)" if any(r["part"] == "frame_text" for r in report.get("parts", [])) else "")
         + (f", `{folder}/stl/frame_top_cap.stl`" if report.get("cap") else "") + ".",
         "- Print the body on its front face as exported (no supports needed"
         + ("; embossed text faces the bed and needs supports" if c["text"] and c["text_style"] == "embossed" else "")
@@ -860,5 +930,5 @@ def guide_section(report: dict[str, Any], folder: str) -> list[str]:
     return lines
 
 
-__all__ = ["FrameConfig", "FrameError", "build_frame_solids", "export_frame", "guide_section", "plan_frame",
+__all__ = ["FrameConfig", "FrameError", "build_frame_solids", "build_text_part", "export_frame", "guide_section", "plan_frame",
            "stack_summary"]

@@ -2027,3 +2027,56 @@ is implemented; that waits for the user.
   scratch experiments, downloaded models and their isolated ONNX Runtime / OR-Tools installs.  Kept: the
   development launcher (`--dev`, Restart), which predates the Subject tool; the optional `ortools` extra
   (`global-planner`), which belongs to the experimental global planner.  No project held subject data.
+
+## D-V3-071 - Frame name in its own color (2026-12-05)
+
+USER_REQUIRED: the name on the display frame was always the frame color; the user wants to choose its color.
+
+- DESIGN_CHOICE: new frame setting `text_color` ("" = the frame color, unchanged behaviour).  When it differs
+  from `color`, the letters and rules become their own CAD part `frame_text` in the body's print placement:
+  engraved = an inlay exactly filling the engraving, flush with the front face (printed face down, so the
+  colored letters are the first 0.6 mm on the bed); embossed = the raised letters, no longer fused to the body.
+  The body stays one solid; `frame_text` is one solid per letter/rule.  STEP/STL are written and reopened like
+  the other parts; the collision check adds name-vs-body (touching only, 0 mm3) and name-vs-each-sheet.
+- DESIGN_CHOICE (3MF): `frame_text` is a second volume of the frame body's object on the same plate, with its
+  own filament slot (no extra plate, no gluing).  The prime tower is turned off in such projects:
+  OBSERVED with Bambu Studio CLI, the default tower position conflicts with the 196 x 204.5 mm frame on the
+  256 mm P1S bed ("G-code conflicts detected"); with the tower off it loads and slices (frame plate: 2
+  filaments, 3 filament changes).  Layer plates are single-filament, so the tower only ever affected the frame
+  plate.  The frame plate needs an AMS or a manual filament change; color bleed without a tower is
+  NOT_VERIFIED until printed.
+- UI: a color picker beside the name field.
+
+## D-V3-072 - Nearest palette color by CIEDE2000; flat shades missing from the palette are reported (2026-12-06)
+
+OBSERVED_IN_FILE (a user's project, read-only; artwork not in the repository): Euclidean distance in OpenCV 8-bit
+Lab weighs lightness 2.55 times more than hue.  57 one-to-13-pixel specks of an unrelated mauve appeared inside
+brown/orange fur after snapping: anti-aliased cream/outline blends (#8A7966) that match the mauve's lightness
+(|dL*| 4.4) but not its hue (|da*| 30).  The cleanup removed them, but the same error kept a drawn dark-green
+sweater ribbing (#1F2715) as dark brown inside green, which no cleanup removes.  CIELAB dE76 and CIEDE2000 left
+2 and 1 of the 121 speck pixels; blend-aware snapping (edge pixels take an end of their best two-color blend)
+erased an iris ring and darkened fur strokes and was not pursued.
+
+- DESIGN_CHOICE: the nearest palette color (``fullres_flatten.snap_to_palette`` and ``intake._nearest_palette``)
+  is the CIEDE2000-nearest one on CIELAB rescaled from 8-bit Lab (L* = L8 x 100/255, a* = a8 - 128,
+  b* = b8 - 128), computed once per distinct color (``nearest_palette_index``; identical to per pixel: 0 of
+  1,048,576 assignments differ on the measured image).  Palette extraction, smoothing, majority filter, fragment
+  merge, undrawn-boundary merge, every threshold and every reported distance stay in 8-bit Lab units unchanged.
+- DESIGN_CHOICE: with CIEDE2000 the ribbing snaps to the sweater green and would vanish without a report: its
+  color lies 5.2 units from the green-outline blend line, so ``color_not_in_palette`` took it for anti-aliasing.
+  A flat piece (smoothed Sobel gradient < 40, the existing edge threshold, now ``EDGE_GRADIENT``) farther than
+  ``flat_residual_delta`` (20) from every single palette color is reported too.  Such a piece (only found by this
+  rule) is reported only: its default, and "adjust" to the color it already has, leave the target exactly as
+  snapping made it; nothing is added to the palette without the user's choice.
+- DESIGN_CHOICE: details of one kind whose original colors are closer than ``merge_delta`` (14, the threshold at
+  which preserved details already share one new color) form a presentation group (``detail["group"]``).  The
+  review shows one row per group with one choice for all its pieces and the pieces collapsed below with their own
+  choices; decisions stay per detail id.
+- Measured on the same image (read-only): intake target identical to the experimental CIEDE2000 run; 17 details
+  in 5 groups (6 ribbing strokes, 8 fragments of dark-brown ear shading that stay visible, 3 as before).  Peak
+  memory 399 MB (was 490 MB); intake time within the run-to-run spread of the unchanged code (21-35 s vs
+  25-41 s, dominated by the unchanged blend-distance check).
+- UNVERIFIED_INFERENCE: other images; whether the 8 shading fragments are useful reports or noise to the user.
+- Saved detail decisions whose ids change with the new snapping (e.g. a removed piece's top-left moving by a few
+  pixels) are refused on re-run with the existing "review the details again" error; the upscale/resize carry-over
+  maps them by position as before.

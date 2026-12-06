@@ -29,7 +29,7 @@ from PIL import Image
 from scipy import ndimage
 
 from ..connectivity_repair import _width_parameters
-from ..fullres_flatten import FlattenConfig, extract_palette, snap_to_palette
+from ..fullres_flatten import FlattenConfig, distinct_colors, extract_palette, nearest_palette_index, snap_to_palette
 from ..geometry_thresholds import DEFAULT_CUTOUT_WIDTH_MM, DEFAULT_MATERIAL_WIDTH_MM, optimization_config
 from .model import StackError, StackGrid, hex_color
 
@@ -139,15 +139,23 @@ def _fill_transparent(rgb: np.ndarray, opaque: np.ndarray) -> np.ndarray:
 
 
 def _nearest_palette(lab: np.ndarray, palette_lab: np.ndarray, chunk: int = 1 << 18) -> tuple[np.ndarray, np.ndarray]:
-    """Index of and distance to the nearest palette color, in bounded memory."""
+    """Index of the nearest palette color and the distance to the palette, in bounded memory.
 
-    index = np.empty(len(lab), np.int32)
-    distance = np.empty(len(lab), np.float32)
-    for start in range(0, len(lab), chunk):
-        block = np.linalg.norm(lab[start : start + chunk, None, :] - palette_lab[None], axis=2)
-        index[start : start + chunk] = block.argmin(1)
-        distance[start : start + chunk] = block.min(1)
-    return index, distance
+    The index is the CIEDE2000-nearest color (``nearest_palette_index``, the same choice ``snap_to_palette``
+    makes).  The distance stays the 8-bit Lab distance to the closest palette color, the scale every intake
+    threshold (``flat_residual_delta``) is set in."""
+
+    return nearest_palette_index(lab, palette_lab), _palette_distance(lab, palette_lab, chunk)
+
+
+def _palette_distance(lab: np.ndarray, palette_lab: np.ndarray, chunk: int = 1 << 18) -> np.ndarray:
+    """8-bit Lab distance from each row to the closest palette color, computed once per distinct color."""
+
+    colors, inverse = distinct_colors(lab)
+    distance = np.empty(len(colors), np.float32)
+    for start in range(0, len(colors), chunk):
+        distance[start : start + chunk] = np.linalg.norm(colors[start : start + chunk, None, :] - palette_lab[None], axis=2).min(1)
+    return distance[inverse]
 
 
 def _blend_distance(lab: np.ndarray, palette_lab: np.ndarray, chunk: int = 1 << 16) -> np.ndarray:
@@ -277,6 +285,9 @@ def merge_undrawn_boundaries(labels: np.ndarray, inside: np.ndarray, smooth_lab:
 # wide somewhere, and (for removed pieces) its smoothed color close to the palette color it had.
 DETAIL_MIN_AREA_MM2 = 0.05
 DETAIL_ACTIONS = ("preserve", "remove", "adjust")
+# Sobel gradient of the smoothed gray image below which a pixel is flat (not an edge or its anti-aliasing);
+# the same threshold ``extract_palette`` and the flatness measurement use.
+EDGE_GRADIENT = 40.0
 # Generic process thresholds used only to describe a detail's size (the FDM estimate is separate).
 DETAIL_WIDTH_NOTES = ((0.4, "narrower than a 0.4 mm nozzle"), (0.8, "narrower than the 0.8 mm generic minimum opening"),
                       (1.2, "narrower than the 1.2 mm structural width (printed by revealing it through cutouts)"))
@@ -319,7 +330,11 @@ def detect_details(canvas: np.ndarray, inside: np.ndarray, palette: np.ndarray, 
 
     * ``color_not_in_palette``: a coherent piece whose (smoothed) color is far from every palette
       color and every two-color blend; the target gives it the nearest palette color instead
-      (e.g. red lips, a gold necklace).
+      (e.g. red lips, a gold necklace).  A *flat* piece (no edge inside it, ``EDGE_GRADIENT``) far from
+      every single palette color is one too even when its color lies on a blend between two palette
+      colors: anti-aliasing is never flat, but a drawn darker shade of a fill (ribbing, folds) is, and
+      the nearest color can be the fill itself, which would erase it without a report.  Such a piece
+      (``_flat_only``) is reported only; its default leaves the target exactly as snapping made it.
     * ``removed_by_cleanup``: a coherent piece that took a palette color after smoothing but was
       erased by the majority filter / small-fragment merge (e.g. eye whites).
     Anti-aliasing (blends, one-pixel rims) is not a detail, nor is a piece merged by the speckle
@@ -344,9 +359,14 @@ def detect_details(canvas: np.ndarray, inside: np.ndarray, palette: np.ndarray, 
             "_mask": mask, **extra,
         }
 
-    # Colors missing from the palette (smoothed source far from colors and blends).
-    far = np.zeros(inside.shape, bool)
-    far[inside] = _blend_distance(smooth_lab[inside], palette_lab) > config.flat_residual_delta
+    # Colors missing from the palette: smoothed source far from colors and blends, or flat and far from colors.
+    blend_far = np.zeros(inside.shape, bool)
+    blend_far[inside] = _blend_distance(smooth_lab[inside], palette_lab) > config.flat_residual_delta
+    gray = cv2.cvtColor(smooth, cv2.COLOR_RGB2GRAY).astype(np.float32)
+    flat = np.hypot(cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1)) < EDGE_GRADIENT
+    point_far = np.zeros(inside.shape, bool)
+    point_far[inside] = _palette_distance(smooth_lab[inside], palette_lab) > config.flat_residual_delta
+    far = blend_far | (flat & point_far)
     count, components = cv2.connectedComponents(far.astype(np.uint8), connectivity=8)
     for index in range(1, count):
         mask = components == index
@@ -354,7 +374,7 @@ def detect_details(canvas: np.ndarray, inside: np.ndarray, palette: np.ndarray, 
             continue
         original = np.median(canvas[mask], axis=0)
         processed = int(np.bincount(labels[mask], minlength=len(palette)).argmax())
-        details.append(entry("color_not_in_palette", mask, original, processed))
+        details.append(entry("color_not_in_palette", mask, original, processed, _flat_only=not (mask & blend_far).any()))
 
     # Coherent palette-colored pieces erased by the cleanup filters.
     for color in range(len(palette)):
@@ -389,6 +409,26 @@ def default_action(detail: dict[str, Any]) -> dict[str, Any]:
     if detail["kind"] == "removed_by_cleanup":
         return {"action": "preserve"}
     return {"action": "adjust", "color": detail["processed_hex"]}
+
+
+def group_details(details: list[dict[str, Any]], near_delta: float) -> None:
+    """Presentation groups (``detail["group"]``: the id of the group's first detail), in place.
+
+    Details of one kind whose original colors are closer than ``near_delta`` (8-bit Lab; intake passes
+    ``merge_delta``, the threshold at which preserving them shares one new palette color) form a group,
+    compared with the group's first detail in detail order.  Grouping changes no decision: every detail
+    keeps its own id, default and choice; the review can apply one choice to a whole group."""
+
+    groups: list[tuple[str, np.ndarray, str]] = []
+    for detail in details:
+        lab = _lab(_parse_hex(detail["original_hex"])[None])[0]
+        for kind, reference, group in groups:
+            if kind == detail["kind"] and np.linalg.norm(reference - lab) < near_delta:
+                detail["group"] = group
+                break
+        else:
+            groups.append((detail["kind"], lab, detail["id"]))
+            detail["group"] = detail["id"]
 
 
 def apply_detail_decisions(labels: np.ndarray, smooth: np.ndarray, palette: np.ndarray, details: list[dict[str, Any]],
@@ -427,7 +467,9 @@ def apply_detail_decisions(labels: np.ndarray, smooth: np.ndarray, palette: np.n
         detail["action"] = {"action": action, **({"color": choice["color"]} if action == "adjust" else {}),
                             "default": detail["id"] not in decisions}
         mask = detail["_mask"]
-        if action == "adjust":
+        if action == "adjust" and detail.get("_flat_only") and choice.get("color", "").upper() == detail["processed_hex"].upper():
+            pass  # reported by the flat rule only: keeping its color leaves the pixels exactly as snapping made them
+        elif action == "adjust":
             labels[mask] = color_index(_parse_hex(choice.get("color", "")))
         elif action == "remove":
             if detail["kind"] == "color_not_in_palette":
@@ -594,6 +636,7 @@ def prepare_target(
     check_cancelled()  # Stop in the app (no effect otherwise)
     details = detect_details(canvas, inside, palette, smooth_labels, default_labels, smooth, mm_per_pixel, config,
                              cleaned)
+    group_details(details, config.merge_delta)
     check_cancelled()
     default_palette = palette
     labels, palette = apply_detail_decisions(default_labels, smooth, palette, details, decisions, config.merge_delta)
@@ -617,7 +660,7 @@ def prepare_target(
     nearest, residual = _nearest_palette(canvas_lab, palette_lab)
     gray = cv2.cvtColor(canvas, cv2.COLOR_RGB2GRAY).astype(np.float32)
     gradient = np.hypot(cv2.Sobel(gray, cv2.CV_32F, 1, 0), cv2.Sobel(gray, cv2.CV_32F, 0, 1))
-    interior = cv2.erode((gradient < 40).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)[inside]
+    interior = cv2.erode((gradient < EDGE_GRADIENT).astype(np.uint8), np.ones((5, 5), np.uint8)).astype(bool)[inside]
 
     unmatched = np.zeros(shape, bool)
     unmatched[inside] = _blend_distance(canvas_lab, palette_lab) > config.flat_residual_delta
